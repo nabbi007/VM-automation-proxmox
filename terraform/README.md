@@ -15,7 +15,8 @@ One run builds **one VM**:
 
 | File | What it holds |
 |---|---|
-| `versions.tf` | Terraform and provider versions, plus a commented GitLab state backend |
+| `versions.tf` | Terraform and provider versions, and the S3 state backend with locking |
+| `backend.hcl.example` | Settings for the shared state store (bucket, endpoint). Copy it to `backend.hcl` |
 | `providers.tf` | Provider setup. All credentials come from variables |
 | `variables.tf` | Every input, with validation rules (only `dev-*`/`test-*` names, TTL 1 to 90 days, and so on) |
 | `main.tf` | NetBox lookups and records, IP allocation, the Proxmox clone and cloud-init |
@@ -26,10 +27,12 @@ One run builds **one VM**:
 ## Run the tests (no servers needed)
 
 ```sh
-terraform init
+terraform init -backend=false
 terraform validate
 terraform test
 ```
+
+`-backend=false` installs the providers without touching the state store. Tests and `validate` use no state, so they need no bucket and no credentials. CI runs the same command.
 
 The tests replace both providers with mocks. NetBox "returns" the prefix `10.99.99.0/24` and the IP `10.99.99.42/24` (see `tests/mocks/netbox.tfmock.hcl`). They check:
 
@@ -41,10 +44,18 @@ The tests replace both providers with mocks. NetBox "returns" the prefix `10.99.
 
 ```sh
 cp terraform.tfvars.example terraform.tfvars   # then edit; it is git-ignored
-terraform init
+cp backend.hcl.example backend.hcl             # then edit; it is git-ignored
+export AWS_ACCESS_KEY_ID=...                   # access key for the state store
+export AWS_SECRET_ACCESS_KEY=...
+
+terraform init -reconfigure \
+  -backend-config=backend.hcl \
+  -backend-config="key=$(python3 ../scripts/vm_request.py state-key --name dev-kafka-test)"
 terraform plan
 terraform apply
 ```
+
+The name given to `state-key` must be the `vm_name` in `terraform.tfvars`. See [Shared state](#shared-state-with-locking) below.
 
 In GitLab CI, do not use a tfvars file for secrets. Store them as masked, protected CI variables:
 
@@ -56,7 +67,80 @@ In GitLab CI, do not use a tfvars file for secrets. Store them as masked, protec
 | `TF_VAR_netbox_api_token` | NetBox token |
 | `TF_VAR_ssh_public_keys` | `["ssh-ed25519 AAAA... noc-ops"]` |
 
-The request fields (`vm_name`, `cpu_cores`, `ttl_days`, and so on) come from the developer's YAML file. Each VM must have **its own state** (see the backend comment in `versions.tf`). This project describes exactly one VM per state.
+The request fields (`vm_name`, `cpu_cores`, `ttl_days`, and so on) come from the developer's YAML file. Each VM has **its own state** (see the next section). This project describes exactly one VM per state.
+
+## Shared state with locking
+
+The state is kept in an S3-compatible store (for example MinIO), so every pipeline run and every NOC engineer sees the same state.
+
+### One state file per VM
+
+Every VM has its own state key in the bucket, built from the VM name:
+
+```
+vm-requests/<vm_name>/terraform.tfstate
+```
+
+`scripts/vm_request.py` prints it, from a request file or from a name:
+
+```sh
+python3 ../scripts/vm_request.py state-key request.yaml           # vm-requests/dev-kafka-test/terraform.tfstate
+python3 ../scripts/vm_request.py state-key --name dev-kafka-test  # the same
+```
+
+Always take the key from the script. Do not type it by hand. The script refuses a name that breaks the naming rule, so a key can never point at another VM's state. The `vm-request` workflow also posts the key on the issue.
+
+Two different VM names never share a state file. The same name always gives the same key. That is how a TTL extension or a `terraform destroy` finds the VM again.
+
+### Set up the store (once)
+
+1. Create a bucket, for example `terraform-state`. Turn on versioning, so every older state can be restored (MinIO: `mc version enable ALIAS/terraform-state`).
+2. Create an access key that can read, write and delete objects in that bucket only.
+3. Copy `backend.hcl.example` to `backend.hcl` and set the bucket and the endpoint. `backend.hcl` is git-ignored.
+4. Give Terraform the access key through the environment, never in a file:
+
+   ```sh
+   export AWS_ACCESS_KEY_ID=...
+   export AWS_SECRET_ACCESS_KEY=...
+   ```
+
+   In CI, store both as masked, protected variables.
+
+### Run `terraform init` with the backend file
+
+```sh
+terraform init -reconfigure \
+  -backend-config=backend.hcl \
+  -backend-config="key=$(python3 ../scripts/vm_request.py state-key --name dev-kafka-test)"
+```
+
+- `-backend-config=backend.hcl` gives the store settings.
+- `-backend-config="key=..."` picks the state file of this VM.
+- `-reconfigure` is needed every time you change to another VM in the same directory. Without it Terraform stops with "Backend configuration changed". **Do not answer that with `-migrate-state`**: it would copy the state of the last VM into the key of the new one.
+
+### Locking
+
+Locking is always on. It is set in `versions.tf` (`use_lockfile = true`), not in `backend.hcl`, so it cannot be left out.
+While Terraform works on a VM it writes `<key>.tflock` next to the state file. A second `plan`, `apply` or `destroy` for the same VM stops with "Error acquiring the state lock". Work on other VMs is not blocked, because every VM has its own key and its own lock.
+
+The store must support conditional writes (`If-None-Match`). AWS S3 does. For MinIO, use a current release.
+
+If a run is killed and the lock stays, check that nobody else is running, then use the lock ID from the error message:
+
+```sh
+terraform force-unlock LOCK_ID
+```
+
+### Without a state store
+
+- **CI checks and tests:** `terraform init -backend=false`. No bucket and no credentials are needed.
+- **A trial on your own machine with local state:** create `backend_override.tf` (git-ignored) with the lines below, then run a plain `terraform init`. Use this only for a trial. Local state is not shared and not locked for others.
+
+  ```hcl
+  terraform {
+    backend "local" {}
+  }
+  ```
 
 ## What must exist before the first apply
 

@@ -13,3 +13,10 @@ terraform.tfvars
 *.auto.tfvars
 *.auto.tfvars.json
 !terraform.tfvars.example
+
+# Real backend settings (bucket, endpoint). Only the .example file is committed.
+backend.hcl
+*.backend.hcl
+
+# Local override, for example to try the project with local state.
+*_override.tf

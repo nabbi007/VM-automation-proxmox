@@ -1,0 +1,152 @@
+name: vm-request
+
+# Runs only when a label is added to an issue, and the job below only goes on
+# when that label is "approved" on a "vm-request" issue. Opening, editing or
+# commenting on an issue never runs it.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-request-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.label.name == 'approved' && contains(github.event.issue.labels.*.name, 'vm-request')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # comment on the issue and remove the label if needed
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+
+    steps:
+      # Only a senior may approve. Seniors are listed in the repository variable
+      # VM_APPROVERS (Settings > Secrets and variables > Actions > Variables),
+      # comma-separated GitHub logins. Unset means nobody can approve.
+      # Nobody may approve their own request.
+      # Values go through env, never ${{ }} inside the script, so nothing typed
+      # into an issue can run as shell code.
+      - name: Check who approved
+        env:
+          APPROVER: ${{ github.event.sender.login }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          APPROVERS: ${{ vars.VM_APPROVERS }}
+        run: |
+          reason=""
+          if [ -z "$APPROVERS" ]; then
+            reason="the repository variable VM_APPROVERS is not set, so nobody can approve yet"
+          elif ! printf '%s\n' "$APPROVERS" | tr ',' '\n' | tr -d ' ' | grep -Fxqi -- "$APPROVER"; then
+            reason="@$APPROVER is not in VM_APPROVERS"
+          elif [ "$(printf '%s' "$APPROVER" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$AUTHOR" | tr 'A-Z' 'a-z')" ]; then
+            reason="a request cannot be approved by the person who opened it"
+          fi
+          if [ -n "$reason" ]; then
+            gh issue edit "$ISSUE" --remove-label approved
+            gh issue comment "$ISSUE" --body "The **approved** label was removed: $reason. Nothing was checked or built."
+            echo "::error::$reason"
+            exit 1
+          fi
+          echo "Approved by $APPROVER"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python -m pip install -r scripts/requirements.txt
+
+      # The issue body is read from the event file by the script, never
+      # pasted into a shell command.
+      - name: Read the request from the issue
+        id: request
+        run: |
+          mkdir -p out
+          set +e
+          python scripts/vm_request.py from-issue "$GITHUB_EVENT_PATH" -o out/request.json 2> out/errors.txt
+          code=$?
+          if [ "$code" -eq 0 ]; then
+            python scripts/vm_request.py check out/request.json -o out/terraform.tfvars 2> out/errors.txt
+            code=$?
+          fi
+          set -e
+          cat out/errors.txt
+          exit "$code"
+
+      # Same check as CI: plan the generated tfvars against every Terraform
+      # validation, with mock providers. No credentials are used.
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.17"
+          terraform_wrapper: false
+
+      - name: Cache provider plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: terraform-plugins-${{ runner.os }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
+          restore-keys: |
+            terraform-plugins-${{ runner.os }}-
+
+      - name: Check the tfvars with Terraform (mock providers)
+        id: terraform
+        working-directory: terraform
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          terraform init -backend=false -lockfile=readonly > /dev/null
+          terraform test -no-color -test-directory=tests/request -var-file="$GITHUB_WORKSPACE/out/terraform.tfvars" > ../out/terraform-test.txt 2>&1 || { cat ../out/terraform-test.txt; exit 1; }
+          cat ../out/terraform-test.txt
+
+      - name: Upload request and tfvars
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-request-${{ github.event.issue.number }}
+          path: |
+            out/request.json
+            out/terraform.tfvars
+          if-no-files-found: error
+
+      - name: Comment on the issue
+        if: always() && steps.request.outcome != 'skipped'
+        env:
+          REQUEST_OUTCOME: ${{ steps.request.outcome }}
+          TERRAFORM_OUTCOME: ${{ steps.terraform.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # Backticks and tildes are removed from the quoted text so nothing typed
+          # into the issue can close the code block and inject markdown.
+          fence() { echo "~~~~~~$2"; tr -d '`~' < "$1" | sed -e '$a\'; echo '~~~~~~'; }
+          {
+            if [ "$REQUEST_OUTCOME" != "success" ]; then
+              echo "The request is **not valid**. Nothing was built. Edit the issue and ask a senior to add the **approved** label again."
+              echo
+              fence out/errors.txt
+            elif [ "$TERRAFORM_OUTCOME" != "success" ]; then
+              echo "The request passed the checks, but **Terraform rejected the generated tfvars**. NOC needs to look: $RUN_URL"
+              echo
+              [ -f out/terraform-test.txt ] && fence out/terraform-test.txt
+            else
+              echo "The request is valid and the \`terraform.tfvars\` is ready (artifact \`vm-request-$ISSUE\` on $RUN_URL). Nothing has been built yet."
+              echo
+              fence out/terraform.tfvars hcl
+              # The name passed the check, so the key holds only a-z, 0-9, "-", "/" and ".".
+              echo
+              echo "Terraform state key for this VM: \`$(python scripts/vm_request.py state-key out/request.json)\`"
+            fi
+          } > out/comment.md
+          gh issue comment "$ISSUE" --body-file out/comment.md
+          # Approval stays valid only for a request that passed.
+          if [ "$REQUEST_OUTCOME" != "success" ]; then
+            gh issue edit "$ISSUE" --remove-label approved
+          fi

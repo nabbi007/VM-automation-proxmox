@@ -1,0 +1,87 @@
+name: VM request
+description: Ask for a test or dev VM on Proxmox. A senior approves it by adding the "approved" label.
+title: "VM request: "
+labels: ["vm-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Fill in every field. When a senior adds the **approved** label, a workflow checks the request
+        and builds the `terraform.tfvars` for it. If a field is wrong, the workflow comments here with the
+        problem: edit the issue and ask the senior to add the label again.
+
+        Limits: 1 to 16 CPU cores, 1 to 64 GiB RAM, 8 to 500 GiB disk, expiry at most 90 days from approval.
+
+  - type: input
+    id: name
+    attributes:
+      label: VM name
+      description: Must start with `dev-` or `test-`. Lowercase letters, digits and hyphens only.
+      placeholder: dev-kafka-test
+    validations:
+      required: true
+
+  - type: input
+    id: cpu
+    attributes:
+      label: CPU cores
+      description: Whole number, 1 to 16.
+      placeholder: "2"
+    validations:
+      required: true
+
+  - type: input
+    id: ram_gb
+    attributes:
+      label: RAM (GiB)
+      description: Whole number, 1 to 64.
+      placeholder: "4"
+    validations:
+      required: true
+
+  - type: input
+    id: disk_gb
+    attributes:
+      label: Disk (GiB)
+      description: Whole number, 8 to 500.
+      placeholder: "40"
+    validations:
+      required: true
+
+  # Keep these options in sync with "vlans" in scripts/vm_request_config.json.
+  # The text must start with the VLAN ID. A test checks both.
+  - type: dropdown
+    id: vlan
+    attributes:
+      label: VLAN
+      options:
+        - "99 - test (10.99.99.0/24)"
+    validations:
+      required: true
+
+  - type: input
+    id: owner
+    attributes:
+      label: Owner email
+      description: Who owns the VM. Cleanup warnings go here.
+      placeholder: dev@wacren.org
+    validations:
+      required: true
+
+  - type: textarea
+    id: reason
+    attributes:
+      label: Reason
+      description: Why you need the VM. At most 200 characters.
+      placeholder: Kafka upgrade test
+    validations:
+      required: true
+
+  - type: input
+    id: expires_at
+    attributes:
+      label: Expiry date
+      description: YYYY-MM-DD. After the approval date and at most 90 days from it. The VM is removed after this date.
+      placeholder: "2026-12-20"
+    validations:
+      required: true

@@ -1,0 +1,155 @@
+name: terraform-plan
+
+# On every pull request: run terraform plan for the example request and keep
+# one PR comment with the plan, updated on every push.
+#
+# - With all Proxmox and NetBox secrets set: a real plan (empty local state).
+# - Otherwise, and always for forks: a mock plan with the mock providers from
+#   terraform/tests. Missing secrets never fail the PR.
+#
+# "pull_request", not "pull_request_target": the PR's code runs with the PR's
+# own permissions, and forks get no secrets.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # create and update the plan comment
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+      # Forks and Dependabot get a read-only token: no comment, job summary only.
+      READ_ONLY_TOKEN: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
+
+    steps:
+      # Only checks whether each secret is set. The values are not printed.
+      - name: Choose real or mock plan
+        id: mode
+        env:
+          PROXMOX_ENDPOINT: ${{ secrets.PROXMOX_ENDPOINT }}
+          PROXMOX_API_TOKEN: ${{ secrets.PROXMOX_API_TOKEN }}
+          NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          NETBOX_TOKEN: ${{ secrets.NETBOX_TOKEN }}
+          SSH_PUBLIC_KEYS: ${{ secrets.SSH_PUBLIC_KEYS }}
+        run: |
+          missing=""
+          for name in PROXMOX_ENDPOINT PROXMOX_API_TOKEN NETBOX_URL NETBOX_TOKEN SSH_PUBLIC_KEYS; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          missing="${missing# }"
+          if [ -z "$missing" ]; then
+            mode=real
+            echo "All Proxmox and NetBox secrets are set: real plan." >> "$GITHUB_STEP_SUMMARY"
+          else
+            mode=mock
+            echo "::notice title=Mock plan::Not all Proxmox and NetBox secrets are set (missing: $missing). Running the plan against the mock providers. This does not fail the PR."
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.17"
+          terraform_wrapper: false
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      - name: Cache provider plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: terraform-plugins-${{ runner.os }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
+          restore-keys: |
+            terraform-plugins-${{ runner.os }}-
+
+      # The output goes to a file outside the workspace and is NOT printed
+      # here: a raw plan or error can hold a secret (the NetBox URL, the SSH
+      # key). Only the redacted comment is shown, in the next step.
+      - name: terraform plan
+        id: plan
+        working-directory: terraform
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          S_PROXMOX_ENDPOINT: ${{ secrets.PROXMOX_ENDPOINT }}
+          S_PROXMOX_API_TOKEN: ${{ secrets.PROXMOX_API_TOKEN }}
+          S_NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          S_NETBOX_TOKEN: ${{ secrets.NETBOX_TOKEN }}
+          S_SSH_PUBLIC_KEYS: ${{ secrets.SSH_PUBLIC_KEYS }}
+        run: |
+          unset TF_LOG TF_LOG_PROVIDER
+          out="$RUNNER_TEMP/plan"
+          mkdir -p "$out"
+          set +e
+          # Fixed date, so the example request stays valid. No secrets in this file.
+          python3 ../scripts/vm_request.py check ../scripts/examples/vm-request.example.json \
+            --today 2026-11-30 -o "$out/request.tfvars" > "$out/plan.txt" 2>&1
+          code=$?
+          if [ "$code" -eq 0 ] && [ "$MODE" = real ]; then
+            export TF_VAR_proxmox_endpoint="$S_PROXMOX_ENDPOINT"
+            export TF_VAR_proxmox_api_token="$S_PROXMOX_API_TOKEN"
+            export TF_VAR_netbox_url="$S_NETBOX_URL"
+            export TF_VAR_netbox_api_token="$S_NETBOX_TOKEN"
+            export TF_VAR_ssh_public_keys="$S_SSH_PUBLIC_KEYS"
+            # Empty local state: no state store and no state credentials.
+            # *_override.tf is git-ignored.
+            printf 'terraform {\n  backend "local" {}\n}\n' > ci_backend_override.tf
+            terraform init -no-color -lockfile=readonly > "$out/plan.txt" 2>&1 \
+              && terraform plan -no-color -lock=false -var-file="$out/request.tfvars" > "$out/plan.txt" 2>&1
+            code=$?
+          elif [ "$code" -eq 0 ]; then
+            # terraform test -verbose prints the plan of the mock run.
+            terraform init -no-color -backend=false -lockfile=readonly > "$out/plan.txt" 2>&1 \
+              && terraform test -no-color -verbose -test-directory=tests/request \
+                   -var-file="$out/request.tfvars" > "$out/plan.txt" 2>&1
+            code=$?
+          fi
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "terraform plan ($MODE) finished with exit code $code. The redacted output is in the PR comment and the job summary."
+
+      # Runs even if the plan failed, so the PR shows why. The secrets are
+      # passed only so the script can remove them from the text.
+      - name: Post the plan comment
+        if: always() && steps.mode.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REDACT_PROXMOX_ENDPOINT: ${{ secrets.PROXMOX_ENDPOINT }}
+          REDACT_PROXMOX_API_TOKEN: ${{ secrets.PROXMOX_API_TOKEN }}
+          REDACT_NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          REDACT_NETBOX_TOKEN: ${{ secrets.NETBOX_TOKEN }}
+          REDACT_SSH_PUBLIC_KEYS: ${{ secrets.SSH_PUBLIC_KEYS }}
+          MODE: ${{ steps.mode.outputs.mode }}
+          MISSING: ${{ steps.mode.outputs.missing }}
+          EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
+        run: |
+          python3 scripts/pr_plan_comment.py --mode "$MODE" --plan "$RUNNER_TEMP/plan/plan.txt" \
+            --exit-code "$EXIT_CODE" --missing "$MISSING"
+
+      # A broken plan is a real problem and fails the PR. Missing secrets
+      # never get here: they give a mock plan instead.
+      - name: Fail if the plan failed
+        if: steps.plan.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
+        run: |
+          echo "::error::terraform plan failed (exit code $EXIT_CODE). See the plan comment on the PR."
+          exit 1

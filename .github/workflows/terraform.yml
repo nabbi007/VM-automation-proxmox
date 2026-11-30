@@ -5,11 +5,23 @@ on:
     branches: [main]
     paths:
       - "terraform/**"
+      - "scripts/**"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
       - ".github/workflows/terraform.yml"
+      - ".github/workflows/vm-request.yml"
+      - ".github/workflows/vm-expiry.yml"
+      - ".github/workflows/terraform-plan.yml"
   pull_request:
     paths:
       - "terraform/**"
+      - "scripts/**"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
       - ".github/workflows/terraform.yml"
+      - ".github/workflows/vm-request.yml"
+      - ".github/workflows/vm-expiry.yml"
+      - ".github/workflows/terraform-plan.yml"
 
 permissions:
   contents: read
@@ -65,3 +77,32 @@ jobs:
       # Tests use mock providers, so no Proxmox or NetBox credentials are needed.
       - name: terraform test
         run: terraform test
+
+      # A request from the example file, turned into tfvars by the script, must
+      # pass every Terraform validation too. Fixed date so the example stays valid.
+      - name: Generated tfvars pass Terraform's checks
+        run: |
+          python3 ../scripts/vm_request.py check ../scripts/examples/vm-request.example.json --today 2026-11-30 -o "$RUNNER_TEMP/request.tfvars"
+          terraform test -test-directory=tests/request -var-file="$RUNNER_TEMP/request.tfvars"
+
+  # Script tests. They need no NetBox, Proxmox or credentials.
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python -m pip install -r scripts/requirements.txt
+
+      # netbox_expired_vms.py (fake NetBox server), vm_request.py (good and
+      # bad requests, issue form parsing), vm_expiry_issue.py (fake GitHub and
+      # fake NetBox) and pr_plan_comment.py (fake GitHub, redaction, and the
+      # terraform-plan workflow steps with a stub terraform), check_setup.py (fake
+      # NetBox and Proxmox), and the runbook check (docs/RUNBOOK.md against the
+      # real files). No credentials needed.
+      - name: Test the scripts
+        run: python -m unittest discover -s scripts/tests -v

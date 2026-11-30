@@ -1,0 +1,11 @@
+{
+  "name": "dev-kafka-test",
+  "cpu": 2,
+  "ram_gb": 4,
+  "disk_gb": 40,
+  "vlan": 99,
+  "owner": "dev@wacren.org",
+  "reason": "Kafka upgrade test",
+  "expires_at": "2026-12-30",
+  "ticket": "SUPPORT-1234"
+}

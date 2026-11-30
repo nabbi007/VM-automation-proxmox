@@ -1,0 +1,18 @@
+{
+  "_comment": "Site settings for scripts/vm_request.py. 'vlans' lists the only VLANs a request may use and the NetBox prefix for each. Keep it in sync with the VLAN dropdown in .github/ISSUE_TEMPLATE/vm-request.yml (a test checks this). 'placement' is copied as-is into every generated terraform.tfvars. No secrets here: tokens, endpoints and SSH keys come from TF_VAR_* CI secrets.",
+  "vlans": {
+    "99": {
+      "description": "test",
+      "netbox_prefix": "10.99.99.0/24"
+    }
+  },
+  "placement": {
+    "proxmox_node": "pve01",
+    "template_vm_id": 9000,
+    "full_clone": false,
+    "datastore_id": "local-lvm",
+    "network_bridge": "vmbr0",
+    "dns_servers": ["8.8.8.8"],
+    "netbox_cluster_name": "proxmox-test"
+  }
+}

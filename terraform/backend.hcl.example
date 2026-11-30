@@ -1,0 +1,38 @@
+# Settings for the shared state store (S3-compatible, for example MinIO).
+#
+# Copy to backend.hcl and fill in. backend.hcl is git-ignored.
+#
+#   terraform init -reconfigure \
+#     -backend-config=backend.hcl \
+#     -backend-config="key=$(python3 ../scripts/vm_request.py state-key --name dev-kafka-test)"
+#
+# Do NOT put "key" in this file. Each VM has its own key, so it is passed on
+# the command line. See "Shared state" in README.md.
+#
+# Do NOT put credentials in this file. Terraform reads them from the
+# environment (CI: masked variables):
+#
+#   export AWS_ACCESS_KEY_ID=...        # MinIO access key
+#   export AWS_SECRET_ACCESS_KEY=...    # MinIO secret key
+
+bucket = "terraform-state" # must already exist; turn on versioning for backups
+
+endpoints = {
+  s3 = "https://minio.example.org:9000"
+}
+
+# MinIO ignores the region, but Terraform needs one.
+region = "us-east-1"
+
+# MinIO serves buckets as https://host/bucket, not https://bucket.host.
+use_path_style = true
+
+# These are AWS-only checks. An S3-compatible store has nothing to answer them.
+skip_credentials_validation = true
+skip_requesting_account_id  = true
+skip_metadata_api_check     = true
+skip_region_validation      = true
+
+# Only if the store rejects uploads with a checksum error (older MinIO or
+# other S3-compatible stores):
+# skip_s3_checksum = true

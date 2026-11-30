@@ -1,0 +1,84 @@
+name: vm-expiry
+
+# Every day at 06:00 UTC, list the VMs in NetBox whose expires_at date has
+# passed, and keep one GitHub issue (label "vm-expiry") that lists them.
+# Dry-run only: nothing is changed in NetBox or Proxmox.
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs at once could both see "no issue open" and open two issues.
+concurrency:
+  group: vm-expiry
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # open, update and close the report issue
+
+    steps:
+      # Skip, without failing, until the secrets exist
+      # (Settings > Secrets and variables > Actions > Secrets).
+      - name: Check NetBox secrets
+        id: config
+        env:
+          NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          NETBOX_TOKEN: ${{ secrets.NETBOX_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$NETBOX_URL" ] || missing="$missing NETBOX_URL"
+          [ -n "$NETBOX_TOKEN" ] || missing="$missing NETBOX_TOKEN"
+          if [ -n "$missing" ]; then
+            msg="Skipped: the repository secret(s)${missing} are not set, so NetBox was not checked. Add them under Settings > Secrets and variables > Actions."
+            echo "::notice title=vm-expiry skipped::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.skip == 'false'
+
+      - uses: actions/setup-python@v5
+        if: steps.config.outputs.skip == 'false'
+        with:
+          python-version: "3.12"
+
+      # No --execute: dry-run, read-only. Exit code 2 means "expired VMs
+      # found", which is a normal result here. Any other non-zero code is an
+      # error, and the job stops before the issue is touched.
+      - name: List expired VMs (dry-run)
+        if: steps.config.outputs.skip == 'false'
+        env:
+          NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          NETBOX_TOKEN: ${{ secrets.NETBOX_TOKEN }}
+        run: |
+          mkdir -p out
+          set +e
+          python scripts/netbox_expired_vms.py --json > out/expired.json
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then
+            echo "::error::netbox_expired_vms.py failed with exit code $code"
+            exit "$code"
+          fi
+          count=$(python -c 'import json; print(len(json.load(open("out/expired.json"))["expired"]))')
+          echo "$count expired VM(s)." >> "$GITHUB_STEP_SUMMARY"
+
+      # Only the GitHub token here; the NetBox token is not passed on.
+      - name: Open, update or close the report issue
+        if: steps.config.outputs.skip == 'false'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        # pipefail: without it, tee would hide a failure of the script.
+        run: |
+          set -o pipefail
+          python scripts/vm_expiry_issue.py out/expired.json | tee -a "$GITHUB_STEP_SUMMARY"
