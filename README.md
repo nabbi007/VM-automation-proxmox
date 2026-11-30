@@ -4,6 +4,7 @@ Files in this folder:
 
 - `strong-case.md` — The full proposal to show your senior. Problem, architecture, how each hard part works, edge cases, rollout plan, what you need from them.
 - `workflow.drawio` — The flowchart (happy path + every edge case). Open in draw.io desktop or the "Draw.io Integration" VS Code extension.
+- `terraform/` — The Terraform project (Phase 1). It takes the next free IP from NetBox, clones the template in Proxmox and sets the network with cloud-init. Run `terraform init && terraform test` inside it. The tests use mock providers, so they need no servers and no credentials. See `terraform/README.md`.
 
 ## How to open the diagram
 

@@ -1,0 +1,70 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+# In GitLab CI, do not use this file: set the secrets as masked CI variables
+# named TF_VAR_proxmox_api_token, TF_VAR_netbox_api_token, and so on.
+
+###############################################################################
+# Secrets and endpoints (required, no defaults)
+###############################################################################
+
+proxmox_endpoint  = "https://pve01.example.org:8006/"
+proxmox_api_token = "terraform@pve!ci=00000000-0000-0000-0000-000000000000"
+proxmox_insecure  = false # true only for a self-signed lab certificate
+
+netbox_url       = "https://netbox.example.org"
+netbox_api_token = "0123456789abcdef0123456789abcdef01234567"
+netbox_insecure  = false
+
+###############################################################################
+# The request (normally generated from the developer's YAML file)
+###############################################################################
+
+vm_name    = "dev-kafka-test"
+cpu_cores  = 2
+memory_mb  = 4096
+disk_gb    = 40
+requester  = "dev@wacren.org"
+purpose    = "Kafka upgrade test"
+ticket     = "SUPPORT-1234"
+created_at = "2026-11-20"
+ttl_days   = 30
+
+###############################################################################
+# Network
+###############################################################################
+
+netbox_prefix = "10.99.99.0/24"
+# gateway     = "10.99.99.1" # default: first host of netbox_prefix
+vlan_id     = 99
+dns_servers = ["8.8.8.8"]
+# dns_domain  = "test.wacren.net"
+
+###############################################################################
+# Proxmox placement
+###############################################################################
+
+proxmox_node   = "pve01"
+template_vm_id = 9000 # tpl-ubuntu-2404
+full_clone     = false
+datastore_id   = "local-lvm"
+# cloudinit_datastore_id = "local-lvm"
+disk_interface = "scsi0"
+network_bridge = "vmbr0"
+# proxmox_pool       = "test"
+# qemu_agent_enabled = true # only if the template has qemu-guest-agent
+
+###############################################################################
+# cloud-init login
+###############################################################################
+
+ci_user = "ubuntu"
+ssh_public_keys = [
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyReplaceWithTheOpsPublicKey noc-ops",
+]
+
+###############################################################################
+# NetBox records
+###############################################################################
+
+netbox_cluster_name      = "proxmox-test"
+netbox_interface_name    = "ens18"
+netbox_set_custom_fields = true # set false until the custom fields exist in NetBox

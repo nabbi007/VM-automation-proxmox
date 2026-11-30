@@ -1,0 +1,67 @@
+name: terraform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+  pull_request:
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      # terraform init installs providers here; the cache step saves and restores it.
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.17"
+          terraform_wrapper: false
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      # The key changes only when the lock file changes, i.e. when a provider
+      # version changes. Otherwise the providers are restored instead of downloaded.
+      - name: Cache provider plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: terraform-plugins-${{ runner.os }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
+          restore-keys: |
+            terraform-plugins-${{ runner.os }}-
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      # init must run before validate and test: both need the providers installed.
+      # -backend=false: CI checks need no state, and no backend credentials.
+      - name: terraform init
+        run: terraform init -backend=false -lockfile=readonly
+
+      - name: terraform validate
+        run: terraform validate
+
+      # Tests use mock providers, so no Proxmox or NetBox credentials are needed.
+      - name: terraform test
+        run: terraform test
