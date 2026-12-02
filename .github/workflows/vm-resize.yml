@@ -1,0 +1,112 @@
+name: vm-resize
+
+# Runs only when a label is added to an issue, and the job below only goes on
+# when that label is "resize-approved" on a "vm-resize" issue (the form
+# .github/ISSUE_TEMPLATE/vm-resize.yml). Opening, editing or commenting on the
+# issue never runs it.
+#
+# scripts/vm_resize.py checks the senior (VM_APPROVERS, not the person who
+# opened the issue), the VM in NetBox (read-only) and the new sizes, and
+# writes the VM's new terraform.tfvars. If it refuses, it comments why and
+# removes the label. Otherwise the tfvars is planned with the mock providers
+# and the plan is posted on the issue by scripts/pr_plan_comment.py.
+# Nothing is changed in NetBox or Proxmox: NOC applies the tfvars by hand.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-resize-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.label.name == 'resize-approved' && contains(github.event.issue.labels.*.name, 'vm-resize')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # comment on the issue and remove the label if needed
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The issue body is read from the event file by the script, never pasted
+      # into a shell command. The NetBox token is the read-only one.
+      - name: Check the resize request
+        id: request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VM_APPROVERS: ${{ vars.VM_APPROVERS }}
+          NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          NETBOX_TOKEN: ${{ secrets.NETBOX_TOKEN }}
+        run: |
+          mkdir -p out
+          python scripts/vm_resize.py "$GITHUB_EVENT_PATH" -o out/terraform.tfvars --about out/about.md
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.17"
+          terraform_wrapper: false
+
+      - name: Cache provider plugins
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: terraform-plugins-${{ runner.os }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
+          restore-keys: |
+            terraform-plugins-${{ runner.os }}-
+
+      # Same check as for a new request: plan the tfvars against every
+      # Terraform validation, with mock providers. No credentials are used.
+      # The output goes to a file; the next steps post it.
+      - name: Plan with Terraform (mock providers)
+        id: plan
+        working-directory: terraform
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          set +e
+          terraform init -no-color -backend=false -lockfile=readonly > ../out/plan.txt 2>&1 \
+            && terraform test -no-color -verbose -test-directory=tests/request \
+                 -var-file="$GITHUB_WORKSPACE/out/terraform.tfvars" > ../out/plan.txt 2>&1
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "terraform plan (mock) finished with exit code $code. The output is in the issue comment."
+
+      - name: Upload the tfvars
+        if: steps.plan.outputs.exit_code == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-resize-${{ github.event.issue.number }}
+          path: out/terraform.tfvars
+          if-no-files-found: error
+
+      # One plan comment per issue, updated if the label is added again.
+      # PR_NUMBER is the issue number: the comments API is the same.
+      - name: Post the plan comment
+        if: always() && steps.request.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
+        run: |
+          python scripts/pr_plan_comment.py --mode mock --plan out/plan.txt \
+            --exit-code "$EXIT_CODE" --about-file out/about.md
+
+      - name: Fail if the plan failed
+        if: steps.plan.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
+        run: |
+          echo "::error::Terraform rejected the resized tfvars (exit code $EXIT_CODE). See the plan comment on the issue."
+          exit 1

@@ -1,0 +1,53 @@
+name: vm-extend
+
+# Runs only when a label is added to an issue, and the job below only goes on
+# when that label is "extend-approved" on a "vm-request" issue. A "/extend 30"
+# comment alone never runs it: a senior must add the label.
+#
+# scripts/vm_extend.py checks the senior (VM_APPROVERS, not the owner), reads
+# the owner's newest "/extend <days>" comment, checks that the new date is at
+# most 90 days from today, and only then changes expires_at in NetBox. It
+# always comments the result and removes the label again.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# One extension per issue at a time, and none is cancelled halfway.
+concurrency:
+  group: vm-extend-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  extend:
+    if: github.event.label.name == 'extend-approved' && contains(github.event.issue.labels.*.name, 'vm-request')
+    runs-on: ubuntu-latest
+    # Store NETBOX_WRITE_TOKEN as a secret of this environment and allow only
+    # the main branch (Settings > Environments > vm-extend). Then workflows run
+    # by pull requests can never read the write token. Issue events always run
+    # from main.
+    environment: vm-extend
+    permissions:
+      contents: read
+      issues: write # comment on the issue and remove the label
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The comments are read through the API by the script, never pasted into
+      # a shell command. Without the NetBox secrets the script refuses and
+      # says so on the issue.
+      - name: Check and extend
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VM_APPROVERS: ${{ vars.VM_APPROVERS }}
+          NETBOX_URL: ${{ secrets.NETBOX_URL }}
+          NETBOX_TOKEN: ${{ secrets.NETBOX_WRITE_TOKEN }}
+        run: python scripts/vm_extend.py "$GITHUB_EVENT_PATH" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash -o pipefail {0}

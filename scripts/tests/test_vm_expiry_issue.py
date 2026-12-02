@@ -176,6 +176,7 @@ class ServerCase(unittest.TestCase):
             "GITHUB_TOKEN": GH_TOKEN, "GITHUB_REPOSITORY": "noc/vm-automation",
             "GITHUB_API_URL": self.gh_url, "GITHUB_SERVER_URL": "https://github.example.test",
             "GITHUB_RUN_ID": "777", "NETBOX_URL": self.nb_url, "NETBOX_TOKEN": NB_TOKEN,
+            "SLACK_WEBHOOK_URL": "",  # never the developer's real webhook
         })
         env.start()
         self.addCleanup(env.stop)
@@ -432,7 +433,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(netbox_step["env"], {"NETBOX_URL": "${{ secrets.NETBOX_URL }}",
                                               "NETBOX_TOKEN": "${{ secrets.NETBOX_TOKEN }}"})
         issue_step = self.step("Open, update or close the report issue")
-        self.assertEqual(issue_step["env"], {"GITHUB_TOKEN": "${{ github.token }}"})
+        self.assertEqual(issue_step["env"], {"GITHUB_TOKEN": "${{ github.token }}",
+                                             "SLACK_WEBHOOK_URL": "${{ secrets.SLACK_WEBHOOK_URL }}"})
         self.assertNotIn("env", self.wf["jobs"]["report"])
 
     def test_every_step_after_the_check_is_skipped_without_secrets(self):

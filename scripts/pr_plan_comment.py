@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Post the Terraform plan as one comment on a pull request.
 
-Used by .github/workflows/terraform-plan.yml. It reads the plan output that
+Used by .github/workflows/terraform-plan.yml on pull requests, and by
+.github/workflows/vm-resize.yml on resize issues (PR_NUMBER is then the issue
+number, and --about-file says what was planned). It reads the plan output that
 the workflow saved, removes every secret from it, and then:
 
 - no plan comment on the PR yet -> create one
@@ -28,7 +30,7 @@ posted: the plan is only in the job summary, and the script exits 0.
 Configuration comes from the environment:
 
     GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_API_URL   set by GitHub Actions
-    PR_NUMBER        pull request number
+    PR_NUMBER        pull request number, or issue number
     HEAD_SHA         commit the plan is for
     READ_ONLY_TOKEN  "true" for forks: do not try to comment
     COMMENT_AUTHOR   login of the bot that owns the comment
@@ -170,7 +172,7 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
 
 def render_comment(*, mode: str, plan: str | None, exit_code: int | None, missing: list[str],
                    sha: str | None, run_url: str | None, fork: bool = False,
-                   limit: int = COMMENT_LIMIT) -> str:
+                   limit: int = COMMENT_LIMIT, about: str | None = None) -> str:
     """The comment body. 'plan' must already be redacted."""
     if plan is not None:
         plan = plan.strip("\n")
@@ -187,7 +189,19 @@ def render_comment(*, mode: str, plan: str | None, exit_code: int | None, missin
         heading = f"### Terraform plan: ❌ failed (exit code {exit_code})"
 
     lines = [MARKER, heading, ""]
-    if mode == "mock":
+    if about is not None:
+        # A plan for one VM (a resize), not for the example request.
+        lines += [
+            about.strip(),
+            "",
+            ("**Mock plan** against the mock providers from `terraform/tests`. Nothing was contacted. "
+             "IDs and the IP address are fake." if mode == "mock" else
+             "**Real plan** against Proxmox and NetBox. Nothing was changed.")
+            + " The plan ran **without the VM's Terraform state**, so every resource shows as new (`+`). "
+              "It shows that Terraform accepts the new values, and what they are. When NOC runs the plan "
+              "against the VM's own state, it must show only changes in place (`~`): `0 to add` and `0 to destroy`.",
+        ]
+    elif mode == "mock":
         why = ("Pull requests from forks never get repository secrets."
                if fork else
                f"Missing repository secrets: {', '.join(f'`{n}`' for n in missing)}." if missing else "")
@@ -321,6 +335,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--plan", type=Path, required=True, help="saved plan output (may be missing)")
     p.add_argument("--exit-code", default="", help="exit code of the plan step; empty if it did not run")
     p.add_argument("--missing", default="", help="names of the missing secrets, separated by spaces or commas")
+    p.add_argument("--about-file", type=Path, default=None,
+                   help="markdown that says what was planned, instead of the example-request text")
     return p.parse_args(argv)
 
 
@@ -350,8 +366,15 @@ def main(argv: list[str] | None = None, environ=None) -> int:
     if environ.get("GITHUB_SERVER_URL") and environ.get("GITHUB_RUN_ID") and repo:
         run_url = f"{environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{environ['GITHUB_RUN_ID']}"
 
+    about = None
+    if args.about_file is not None:
+        try:
+            about = redact(args.about_file.read_text(encoding="utf-8"), secrets)
+        except OSError as e:
+            say(f"error: --about-file: {e}", sys.stderr)
+            return EXIT_ERROR
     common = dict(mode=args.mode, plan=plan, exit_code=exit_code, missing=missing,
-                  sha=environ.get("HEAD_SHA"), run_url=run_url, fork=fork)
+                  sha=environ.get("HEAD_SHA"), run_url=run_url, fork=fork, about=about)
     body = render_comment(**common)
 
     summary_path = environ.get("GITHUB_STEP_SUMMARY")

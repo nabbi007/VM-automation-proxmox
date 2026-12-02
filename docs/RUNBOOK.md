@@ -9,8 +9,8 @@ How a test or dev VM is requested, approved, built, kept, extended and removed w
 | Role | Does |
 |---|---|
 | **Developer** | Asks for a VM with the issue form. Owns the VM until it is removed. |
-| **Senior** | Approves a request by adding the `approved` label. Must be listed in the `VM_APPROVERS` variable. |
-| **NOC** | Runs `terraform apply` to build an approved VM, and `terraform destroy` to remove an expired one. Looks after the secrets, the state store and failures. |
+| **Senior** | Approves a request by adding the `approved` label, an extension by adding the `extend-approved` label, and a resize by adding the `resize-approved` label. Must be listed in the `VM_APPROVERS` variable. |
+| **NOC** | Runs `terraform apply` to build or resize an approved VM, and `terraform destroy` to remove an expired one. Looks after the secrets, the state store and failures. |
 
 ## The life of a VM
 
@@ -20,11 +20,13 @@ How a test or dev VM is requested, approved, built, kept, extended and removed w
 | 2. Approve | Senior | Add the `approved` label | — |
 | 3. Check | `vm-request` workflow | Checks the request, writes `terraform.tfvars`, comments on the issue | Yes |
 | 4. Build | NOC | `terraform apply` with that `terraform.tfvars` | **No**, by hand |
-| 5. Watch | `vm-expiry` workflow | Every day at 06:00 UTC, one issue that lists the expired VMs | Yes |
-| 6a. Extend | Developer + senior + NOC | Edit the expiry date, approve again, `terraform apply` | Partly |
+| 5. Watch | `vm-expiry` workflow | Every day at 06:00 UTC: one issue that lists the expired VMs, and a warning on the request issue of every VM that expires within 7 days | Yes |
+| 6a. Extend | Developer + senior | Comment `/extend 30`, add the `extend-approved` label. The `vm-extend` workflow changes `expires_at` in NetBox | Yes, after the label |
 | 6b. Remove | NOC | `terraform destroy` | **No**, by hand |
+| Every Monday: Drift check | `drift-check` workflow | Compares NetBox and Proxmox, keeps one issue that lists the differences | Yes. Fixing them is **by hand** |
+| Any time: Resize | Developer + senior + NOC | Issue form **VM resize**, add the `resize-approved` label. The `vm-resize` workflow checks it and comments the plan. NOC runs `terraform apply` | Check yes, apply **by hand** |
 
-No workflow ever creates, changes or deletes a VM. Only a person who runs `terraform apply` or `terraform destroy` does.
+No workflow ever creates, changes or deletes a VM in Proxmox. Only a person who runs `terraform apply` or `terraform destroy` does. The one thing a workflow changes is the `expires_at` date of a VM in NetBox, by the `vm-extend` workflow after a senior approved it.
 
 Commands below start in the repository root, unless they start with `cd terraform`. They need `bash`, `python3` (3.10 or newer), the GitHub CLI `gh`, and Terraform 1.10 or newer (CI uses 1.17).
 
@@ -285,6 +287,38 @@ There is never more than one open report. If someone reopens an old one, the old
 
 For each VM in the list, the owner either extends it ([section 8](#8-extend-a-vm)) or NOC removes it ([section 9](#9-remove-an-expired-vm-terraform-destroy)).
 
+With the optional `SLACK_WEBHOOK_URL` secret, the same run also posts to Slack when the list of expired VMs changes, and once "all clear" when it becomes empty ([section 12](#12-slack-alerts-optional)).
+
+### 7.1 The warning before a VM expires
+
+In the same daily run, after the report issue, the workflow warns the owner of every VM that expires **within the next 7 days** (from today to today + 7, both included):
+
+1. `scripts/expiry_warning.py find --days 7` reads NetBox, with the same read-only token, and writes the list to a file.
+2. `scripts/expiry_warning.py post` comments on each VM's **request issue**. It only gets the GitHub token.
+
+The request issue is found from the VM's `ticket` custom field in NetBox: `GH-42` is issue 42. The comment mentions the person who opened that issue, so they get a notification, and says how many days are left, for example:
+
+> @alice, the VM `dev-kafka-test` expires in **7 days**, on **2026-12-08** (7 days left).
+> To keep it longer, comment `/extend <days>` on this issue, for example `/extend 30`, and ask a senior to add the label `extend-approved`. ...
+
+The same warning is **never posted twice**. Each warning holds a hidden marker with the NetBox VM ID and the expiry date. If the workflow already posted that marker on the issue, nothing is posted, also on a rerun or the next days. So each VM gets one warning per expiry date. After an extension, the new date gets its own warning when it comes near.
+
+The run's summary lists what was done for each VM. Lines that start with `skipped` need NOC:
+
+| Line | Meaning | What to do |
+|---|---|---|
+| `skipped dev-x: ticket 'SUPPORT-1234' is not GH-<issue number>` | The VM was not built from a request issue | Tell the owner by hand |
+| `skipped dev-x: #42 is not a vm-request issue` | The ticket points at an issue without the `vm-request` label, or at a pull request | Check the `ticket` field in NetBox |
+| `error: dev-x: ... HTTP 404` | The issue does not exist (any more). The other VMs are still warned, and the run fails | Check the `ticket` field in NetBox |
+
+Run it by hand, for example to see which VMs would be warned:
+
+```sh
+export NETBOX_URL='https://netbox.example.org'
+read -rsp 'NetBox token (read): ' NETBOX_TOKEN; echo; export NETBOX_TOKEN
+python3 scripts/expiry_warning.py find --days 7 > expiring.json   # reads NetBox only
+```
+
 Optional: NOC can mark expired VMs as `decommissioning` in NetBox before removing them. This needs a NetBox token with write access, so run it on your own machine, never in a workflow:
 
 ```sh
@@ -296,18 +330,50 @@ python3 scripts/netbox_expired_vms.py --execute   # sets the status; deletes not
 
 ## 8. Extend a VM
 
-1. **Developer:** edit the request issue and change **Expiry date** to the new date. It must be at most 90 days after the day of the new approval.
-2. **Senior:** remove the `approved` label and add it again. The `vm-request` workflow checks the request again and comments the new `terraform.tfvars`.
-   ```sh
-   gh issue edit 42 --remove-label approved
-   gh issue edit 42 --add-label approved
+1. **Developer (the owner):** comment on the VM's request issue:
+   ```text
+   /extend 30
    ```
-3. **NOC:** download the new artifact from the new run and apply it, exactly as in [section 4](#4-build-the-vm-noc). The VM name is the same, so the state key is the same, and Terraform finds the existing VM.
-   The plan must show only changes in place (`~`): `0 to add` and `0 to destroy`. If it shows a replacement or a destroy, stop (see [section 5](#reading-the-plan-itself)).
+   The number is how many days are **added to the current expiry date**. Only a comment by the person who opened the issue counts. If there are several, the newest counts.
+2. **Senior:** check that the extension is needed, then add the label `extend-approved`:
+   ```sh
+   gh issue edit 42 --add-label extend-approved
+   ```
 
-After the apply, the new date is in NetBox. The next daily run drops the VM from the expiry issue.
+Adding the label starts the `vm-extend` workflow (`.github/workflows/vm-extend.yml`). The comment alone does not. The workflow runs `scripts/vm_extend.py`, which:
 
-Never change the **VM name** in an extension. Another name is another state key, and Terraform would build a second VM.
+1. checks that the person who added the label is in `VM_APPROVERS` and is not the owner;
+2. reads the owner's newest `/extend <days>` comment. Comments written or edited after the label was added are not used, because the senior did not see them;
+3. finds the one VM in NetBox with `managed_by = terraform` and `ticket = GH-<issue number>`;
+4. computes the new date, the current `expires_at` + the days, and checks that it is after today and **at most 90 days from today** (UTC);
+5. only then changes `expires_at` of that VM in NetBox. Nothing else is changed in NetBox, and Proxmox is not touched.
+
+It always comments the result on the issue and removes the `extend-approved` label, so the next extension needs a new approval. Each `/extend` comment can be used only once.
+
+| The comment says | Meaning | What to do |
+|---|---|---|
+| Extended `dev-x`: `expires_at` is now **...** | Done. The next daily run drops the VM from the expiry issue | Nothing |
+| **refused**: ... is not in VM_APPROVERS | The label was added by someone who is not a senior | A senior adds the label |
+| **refused**: ... cannot be approved by the owner of the VM | Self-approval | Another senior adds the label |
+| **refused**: ... N days from today. At most 90 days from today are allowed (latest ...) | The new date is too far away | The owner comments a smaller `/extend`, then a senior adds the label again |
+| **refused**: ... which is not after today | The VM stays expired even with the extension | The owner comments a larger `/extend` |
+| **refused**: no `/extend <days>` comment by the owner ... | No command, or it was written by someone else, or after the label | The owner comments `/extend <days>`, then a senior adds the label again |
+| **refused**: `/extend ...` is not valid | Not a whole number of days from 1 to 90 | As above |
+| **refused**: ... was edited after the label was added | The command changed after the approval | A senior reads it and adds the label again |
+| **refused**: that `/extend` comment was already used | The label was added again without a new command | The owner comments a new `/extend <days>` first |
+| **refused**: NetBox has 0 (or 2) Terraform-managed VMs with ticket `GH-42` | The VM is not in NetBox, not managed by Terraform, or two VMs share the ticket | NOC checks NetBox |
+| **refused**: the repository secrets NETBOX_URL and NETBOX_WRITE_TOKEN are not both set | Setup is missing | NOC sets them (see [Secrets and variables](#repository-secrets-and-variables)) |
+| The extension **failed**: NetBox could not be read or changed | NetBox outage or a token without write access. The run fails. Nothing was changed | When NetBox works again, a senior adds the label again |
+
+**Terraform does not know about the new date.** The extension changes NetBox only. So afterwards:
+
+- The Proxmox tag `expires-<date>` and the `Expires:` line in the VM's description still show the old date. The new date is the one in NetBox.
+- The VM's `terraform.tfvars` still has the old `ttl_days`. A `terraform apply` with it would set `expires_at` in NetBox **back to the old date**. Never run `terraform apply` with the old file after an extension. `terraform destroy` with it is fine.
+- To change the size later, use a resize ([section 10](#10-resize-a-vm)). It reads `expires_at` from NetBox, so it keeps the extension.
+
+If NOC had marked the VM `decommissioning` ([section 7](#7-the-daily-expiry-issue)), the extension does not change the status back. Set it to `active` in NetBox by hand.
+
+Never change the **VM name** in a request. Another name is another state key, and Terraform would build a second VM.
 
 ## 9. Remove an expired VM (`terraform destroy`)
 
@@ -374,6 +440,207 @@ The plan must show `Plan: 0 to add, 0 to change, 5 to destroy.` and only this VM
 
 The state file stays in the bucket, empty. A new request with the same name later uses it again. That is fine.
 
+## 10. Resize a VM
+
+### 10.1 Ask (developer)
+
+1. In GitHub, go to **Issues → New issue → VM resize**. The form is `.github/ISSUE_TEMPLATE/vm-resize.yml`. It adds the `vm-resize` label by itself.
+2. Fill in the VM name and the **new** size, also for the values that stay the same:
+
+   | Field | Rule |
+   |---|---|
+   | VM name | The existing VM, for example `dev-kafka-test` |
+   | New CPU cores | Whole number, 1 to 16 (same limits as a new request) |
+   | New RAM (GiB) | Whole number, 1 to 64 |
+   | New disk (GiB) | Whole number, 8 to 500, and **not smaller than the disk is now**. Proxmox can grow a disk, never shrink it |
+   | Reason | Why, at most 200 characters |
+
+3. Ask a senior to approve. CPU and RAM may also go down; only the disk can't.
+
+### 10.2 Approve (senior)
+
+```sh
+gh issue edit 57 --add-label resize-approved
+```
+
+The same rules as for a request: your login must be in `VM_APPROVERS`, and you can't approve a resize issue you opened yourself.
+
+### 10.3 What the `vm-resize` workflow does
+
+Adding the label starts the `vm-resize` workflow (`.github/workflows/vm-resize.yml`). Opening, editing or commenting on the issue doesn't. It runs `scripts/vm_resize.py`, which:
+
+1. checks who added the label;
+2. checks the new sizes against the limits of `scripts/vm_request.py`;
+3. looks up the VM in NetBox with the **read-only** `NETBOX_TOKEN`. It must exist and have `managed_by = terraform`. It must not have expired;
+4. refuses a smaller disk, and a request that changes nothing;
+5. writes the VM's new `terraform.tfvars`. Only the size comes from the resize issue. Everything else comes from the VM's NetBox record: owner, purpose, ticket, `created_at`, `expires_at` (so an extension is kept), and the VLAN, found from the VM's primary IP. The node, template and storage come from `scripts/vm_request_config.json`, as for a new request.
+
+If all is well, Terraform checks the file with mock providers, the file is uploaded as the artifact `vm-resize-<issue number>`, and `scripts/pr_plan_comment.py` posts **one** plan comment on the resize issue. It shows the old and new size, the state key and the plan. If the label is added again, the same comment is updated.
+
+**The plan in the comment shows every resource as new (`+`, `5 to add`).** The workflow has no access to the VM's Terraform state, so it can only show that Terraform accepts the new values, and what they are. The real plan is the one NOC runs (10.4).
+
+| The comment says | Meaning | What to do |
+|---|---|---|
+| The resize was **refused**: @... is not in VM_APPROVERS | The approver is not a senior | A senior adds `resize-approved` |
+| **refused**: a resize cannot be approved by the person who asked for it | Self-approval | Another senior adds the label |
+| **refused**: the disk cannot shrink: ... | The new disk is smaller than the disk in NetBox | Edit the issue to that size or more, then a senior adds the label again |
+| **refused**: the new size is not valid: ... | Out of the limits, not a whole number, or missing. Every problem is listed | Edit the issue, then a senior adds the label again |
+| **refused**: ... nothing to change | The new size is the size the VM has now | Nothing to do, or edit the issue |
+| **refused**: there is no VM named ... in NetBox | Wrong name, or the VM was removed | Fix the name |
+| **refused**: ... is not managed by Terraform | A hand-built VM. This workflow can't resize it | Resize it by hand in Proxmox and NetBox |
+| **refused**: the VM expires on ..., which is not after today | Expired, or expires today | Extend it first ([section 8](#8-extend-a-vm)), then a senior adds the label again |
+| **refused**: the VM's NetBox record has values Terraform would not accept, no primary IPv4 address, no disk size, or two VMs with the name | NetBox is not as Terraform left it | NOC fixes NetBox |
+| The resize **failed**: NetBox could not be read | NetBox outage. The run fails | When NetBox is back, a senior adds the label again |
+| **Terraform plan: ❌ failed** | The script and Terraform disagree. A bug, not the developer's fault. No artifact is uploaded | NOC: see [A failed plan](#a-failed-plan) |
+| **Terraform plan: ✅** with the size table | Ready | NOC applies it (10.4) |
+
+On a refusal the `resize-approved` label is removed. After a good plan it stays.
+
+### 10.4 Apply the resize (NOC)
+
+Set the credentials as in [section 4.2](#42-set-the-credentials). The run ID is the last number of the **workflow run** link in the plan comment.
+
+```sh
+ISSUE=57                 # the resize issue
+RUN_ID=123456789
+VM=dev-kafka-test
+DIR="$HOME/vm-resizes/$ISSUE"
+gh run download "$RUN_ID" -n "vm-resize-$ISSUE" -D "$DIR"
+grep -E '^(vm_name|cpu_cores|memory_mb|disk_gb) ' "$DIR/terraform.tfvars"   # must match the comment
+cd terraform
+test ! -e terraform.tfvars || echo "STOP: move terraform/terraform.tfvars away first"
+terraform init -reconfigure \
+  -backend-config=backend.hcl \
+  -backend-config="key=$(python3 ../scripts/vm_request.py state-key --name "$VM")"
+terraform state list                          # must list proxmox_virtual_environment_vm.this
+terraform plan -var-file="$DIR/terraform.tfvars"
+```
+
+This plan runs against the VM's own state, so it shows what really changes. Go on only if:
+
+- it says `0 to add` and `0 to destroy`;
+- the changes are in place (`~`), on `proxmox_virtual_environment_vm.this` (cores, memory, disk size) and `netbox_virtual_machine.this` (vcpus, memory, disk);
+- nothing else changes. A change of `created_at` or `ttl_days` is fine only if the plan comment has a **Note** about it.
+
+If it shows `-/+` or a destroy, **stop**: something else differs from the state, for example a template or storage changed in `scripts/vm_request_config.json` since the VM was built. Ask before you go on (see [section 5](#reading-the-plan-itself)).
+
+A CPU or RAM change may restart the VM. Tell the owner the time first. Then:
+
+```sh
+terraform apply -var-file="$DIR/terraform.tfvars"
+gh issue close "$ISSUE" --comment "Resized: terraform apply done."
+```
+
+A bigger disk only grows the disk device. The partition and file system inside the VM may still have the old size: with cloud images, cloud-init usually grows them on the next boot; otherwise the owner runs `growpart` and `resize2fs`.
+
+**From now on, this resize's `terraform.tfvars` is the VM's file.** Keep it with the request files ([section 4.1](#41-get-the-request-files)) and use it for `terraform destroy`. A `terraform apply` with the VM's old file would shrink the CPU and RAM back, and fail on the disk.
+
+## 11. The weekly drift check
+
+The `drift-check` workflow (`.github/workflows/drift-check.yml`) runs every Monday at 07:00 UTC. To run it now, use **Actions → drift-check → Run workflow**, or:
+
+```sh
+gh workflow run drift-check.yml
+```
+
+It runs `scripts/drift_check.py check`, which compares NetBox and Proxmox for every VM that Terraform manages. It **only reads**: it sends GET requests, with the read-only `NETBOX_TOKEN` and `PROXMOX_API_TOKEN`, and changes nothing. VMs are matched by name. The VMs it looks at are the ones with `managed_by = terraform` in NetBox, and the ones with the `terraform` tag in Proxmox. Templates and containers are left out.
+
+For a VM on both sides it compares:
+
+| Value | NetBox | Proxmox |
+|---|---|---|
+| CPU | `vcpus` | cores × sockets |
+| RAM | `memory` (MiB) | `memory` (MiB) |
+| Disk size | `disk` (MiB) | the size of the boot disk, for example `scsi0` |
+| IP | the primary IPv4 address, with the prefix length | the cloud-init address (`ipconfig0`), with the prefix length |
+
+`scripts/drift_check.py issue` then keeps **one** issue with the label `vm-drift`, titled for example "VM drift: 2 problems between NetBox and Proxmox", in the same way as the expiry issue ([section 7](#7-the-daily-expiry-issue)). It is opened when drift is found, updated every week, and closed with a comment when there is none. If the check fails (NetBox or Proxmox can't be read), the issue is not changed or closed.
+
+### 11.1 What each problem means
+
+Each problem is one line in the run's summary and one row in the issue.
+
+| Line | Usual cause | What to do (NOC) |
+|---|---|---|
+| `dev-x: in NetBox (id 7) but not in Proxmox` | The VM was deleted in Proxmox by hand, or a `terraform apply` stopped halfway | If the VM is not wanted, run `terraform destroy` with its files ([section 9](#9-remove-an-expired-vm-terraform-destroy)): it frees the IP and deletes the NetBox record. If it is wanted, `terraform apply` with its `terraform.tfvars` builds it again |
+| `dev-x: in Proxmox (vmid 105 on pve01) with the terraform tag but not in NetBox` | The NetBox record was deleted by hand, or the VM was cloned or built outside this repository with the tag | Check `terraform state list` for the VM's state key ([section 6](#6-terraform-init-with-backendhcl-and-the-per-vm-state-key)). If the state has it, `terraform apply` with its files creates the NetBox record again. If not, find out who built it; remove the `terraform` tag if it is not Terraform's |
+| `dev-x: cpu differs: NetBox 2, Proxmox 4` (also `ram`, `disk`) | Someone changed the size in Proxmox or NetBox by hand | To keep the new size, ask for it with a resize ([section 10](#10-resize-a-vm)). Otherwise `terraform plan` with the VM's latest `terraform.tfvars` shows the change back, and `terraform apply` makes it. A disk that grew in Proxmox can't shrink back: then a resize to the new size is the only fix |
+| `dev-x: ip differs: NetBox 10.99.99.42/24, Proxmox 10.99.99.50/24` | The IP was changed by hand on one side | `terraform apply` with the VM's latest `terraform.tfvars` sets the cloud-init IP back to the NetBox one. The VM picks it up on its next boot. Check first that nothing else uses the other address |
+| `dev-x: ip prefix length differs for 10.99.99.42: NetBox /32, Proxmox /24` | Same address, other prefix length. Usually the IP was edited by hand in NetBox, or the cloud-init IP in Proxmox. The VM may still work, but its netmask no longer matches NetBox | Check which one is right: it is the prefix length of `netbox_prefix` in the VM's `terraform.tfvars` (for VLAN 99, `/24`). If NetBox is wrong, fix the IP's prefix length in NetBox. If Proxmox is wrong, `terraform apply` with the VM's latest `terraform.tfvars` |
+| `dev-x: in Proxmox (vmid 101) without the terraform tag, but managed by Terraform in NetBox` | The tag was removed by hand in Proxmox. The check reads the tags from the VM's own config, so it also finds this right after the change, when the cluster list may still show the old tags | `terraform apply` with the VM's latest `terraform.tfvars` puts it back. Until then, the VM is not counted as Terraform's on the Proxmox side, so only this line shows it |
+| `dev-x: 2 VMs with this name in Proxmox (...)` | Two VMs share the name, so the check can't tell which one is Terraform's | Rename or remove the one that is not in the VM's Terraform state |
+
+"Latest `terraform.tfvars`" means the one from the last resize ([section 10.4](#104-apply-the-resize-noc)), or else from the request. In every case run `terraform plan` first and read it as in [section 5](#reading-the-plan-itself): it must not replace or destroy the VM.
+
+After fixing, run the workflow again to see the issue close: `gh workflow run drift-check.yml`.
+
+With the optional `SLACK_WEBHOOK_URL` secret, the run also posts to Slack when the list of problems changes, and once "all clear" when it becomes empty ([section 12](#12-slack-alerts-optional)).
+
+### 11.2 Run it by hand
+
+From a NOC machine that can reach both. It needs the same four values as the workflow, read-only tokens are enough:
+
+```sh
+export NETBOX_URL='https://netbox.example.org'
+read -rsp 'NetBox token (read): ' NETBOX_TOKEN; echo; export NETBOX_TOKEN
+export PROXMOX_ENDPOINT='https://pve01.example.org:8006/'
+read -rsp 'Proxmox API token (PVEAuditor): ' PROXMOX_API_TOKEN; echo; export PROXMOX_API_TOKEN
+python3 scripts/drift_check.py check
+```
+
+It prints one line per problem and exits with 0 for no drift, 2 for drift, and 1 for an error. With a self-signed lab certificate on Proxmox, add `--insecure`. The workflow never uses it. Only the path of a failed request is shown in an error, never the Proxmox address or a token.
+
+## 12. Slack alerts (optional)
+
+The `vm-expiry` and `drift-check` workflows can also post to a Slack channel. This is off until the repository secret `SLACK_WEBHOOK_URL` is set. Without it, nothing is sent, nothing about Slack appears in the run, and the workflows work as before.
+
+### 12.1 Turn it on
+
+1. In Slack, create an incoming webhook for the channel (**Apps → Incoming Webhooks**, or a Slack app with *Incoming Webhooks* turned on). It looks like `https://hooks.slack.com/services/T.../B.../...`.
+2. Store it as a repository secret. `gh` asks for the value, so it stays out of your shell history:
+   ```sh
+   gh secret set SLACK_WEBHOOK_URL
+   ```
+3. Run both workflows once, to check: `gh workflow run vm-expiry.yml` and `gh workflow run drift-check.yml`.
+
+Treat the webhook URL like a password: anyone who has it can post to the channel. The scripts never print it. An error says only "the Slack webhook", the HTTP status and Slack's short error code, such as `no_service`. GitHub also hides secret values in the log.
+
+### 12.2 When a message is sent
+
+A message is sent only when the **list of problems changes**, never every day or every week for the same list:
+
+| The list of problems... | Message |
+|---|---|
+| was empty and now has problems | ⚠️ with the number of problems, the list (at most 10 lines) and a link to the report issue |
+| changed: problems were added or resolved | ⚠️ with "N new, M resolved since the last alert", the new problems, and the link |
+| is the same as at the last alert (also in a different order) | none |
+| became empty | ✅ one short "all clear", with the link to the issue, which is then closed |
+| stays empty | none |
+
+For the expiry report, the problems are the expired VMs, each with its expiry date. The days overdue grow every day but don't count as a change. When a VM is extended or removed, it leaves the list. For the drift report, the problems are the lines of section 11.1, so a value that changes again (for example RAM 8 GiB, then 16 GiB) counts as a new problem.
+
+### 12.3 Where the last state is kept
+
+In the report issue itself, so no other storage is needed. The open `vm-expiry` or `vm-drift` issue ends with a hidden line such as `<!-- slack-alerted: 3f9a0c1d2e4b,8b1e07a95c3d -->`: a short hash of each problem in the last message that Slack accepted.
+
+- **No report issue open:** the last state was "all clear".
+- **Report issue open without that line:** nothing was alerted yet, for example because the secret was set only now. The next run sends the current list once.
+- **Don't edit or remove that line by hand.** Removing it makes the next run send the list again. Closing the report by hand makes the next run treat the problems as new.
+
+### 12.4 When Slack fails
+
+The report issue is always updated first. Then:
+
+- **A ⚠️ message that fails** leaves the hidden line as it was. The run fails with `error: Slack alert not sent: the Slack webhook answered HTTP 404 no_service. It is sent again on the next run.` The next run sends it again: the next day for `vm-expiry`, the next Monday for `drift-check`, or now with `gh workflow run`.
+- **An "all clear" that fails** is not sent again: the issue is closed anyway, so it shows the true state. The run fails with the same kind of error.
+
+| Error | Fix |
+|---|---|
+| `HTTP 404 no_service` or `HTTP 403 invalid_token` | The webhook was removed or the Slack app was turned off. Create a new webhook and run `gh secret set SLACK_WEBHOOK_URL` again |
+| `HTTP 404 channel_not_found` or `channel_is_archived` | The channel is gone. Create a webhook for another channel |
+| `could not be reached` | Slack is down or blocked from the runner. Wait for the next run |
+| `the Slack webhook URL is not an http(s) URL` | The secret holds something else. Set it again |
+
 ---
 
 ## When something fails
@@ -419,6 +686,10 @@ Don't delete the `<key>.tflock` file in the bucket by hand while anyone could st
 |---|---|---|
 | `vm-expiry` workflow | The run fails at **List expired VMs (dry-run)** with `netbox_expired_vms.py failed with exit code 1` | Nothing breaks: the expiry issue is not changed or closed. When NetBox is back, run `gh workflow run vm-expiry.yml`, or wait for the next day |
 | `terraform-plan` workflow, real plan | ❌ with `Failed to determine Netbox version` | Rerun the PR's run when NetBox is back (`gh run rerun RUN_ID --failed`) |
+| `vm-expiry` workflow, warnings | The run fails at **Find VMs that expire within 7 days**. No warning is posted | Rerun when NetBox is back. Warnings already posted are not posted again |
+| `vm-extend` workflow | The comment says the extension **failed**. Nothing was changed. The label is removed | When NetBox is back, a senior adds `extend-approved` again |
+| `vm-resize` workflow | The comment says the resize **failed**. Nothing was planned or changed. The label is removed | When NetBox is back, a senior adds `resize-approved` again |
+| `drift-check` workflow | The run fails at **Compare NetBox and Proxmox** with `drift_check.py check failed with exit code 1`. The same for a Proxmox outage | Nothing breaks: the drift issue is not changed or closed. Run `gh workflow run drift-check.yml` when both are back |
 | `vm-request` workflow | Not affected. It doesn't talk to NetBox | — |
 | `terraform apply` / `destroy` | Fails at the start with the same NetBox error. Nothing was changed | Wait until NetBox is back, then run it again. Don't build VMs by hand meanwhile: NetBox would not know their IPs |
 
@@ -427,10 +698,14 @@ Don't delete the `<key>.tflock` file in the bucket by hand while anyone could st
 | Missing | Effect | Fails? |
 |---|---|---|
 | `NETBOX_URL` or `NETBOX_TOKEN` | `vm-expiry` skips. The run shows the notice "vm-expiry skipped" and names the missing secrets. No issue is changed | No |
+| `NETBOX_URL` or `NETBOX_TOKEN` | `vm-resize` refuses every resize and says so on the issue | The workflow run is marked failed. Nothing is changed |
+| Any of `NETBOX_URL`, `NETBOX_TOKEN`, `PROXMOX_ENDPOINT`, `PROXMOX_API_TOKEN` | `drift-check` skips. The run shows the notice "drift-check skipped" and names the missing secrets. The drift issue is not changed | No |
 | Any of `PROXMOX_ENDPOINT`, `PROXMOX_API_TOKEN`, `NETBOX_URL`, `NETBOX_TOKEN`, `SSH_PUBLIC_KEYS` | `terraform-plan` runs a **mock plan**. The comment names the missing secrets | No |
-| `VM_APPROVERS` | `vm-request` removes every `approved` label and comments that nobody can approve yet | The workflow run is marked failed. Nothing is built or changed |
+| `VM_APPROVERS` | `vm-request` removes every `approved` label and comments that nobody can approve yet. `vm-extend` and `vm-resize` refuse the same way | The workflow run is marked failed. Nothing is built or changed |
+| `NETBOX_URL` or `NETBOX_WRITE_TOKEN` | `vm-extend` refuses every extension and says so on the issue | The workflow run is marked failed. Nothing is changed |
+| `SLACK_WEBHOOK_URL` | `vm-expiry` and `drift-check` send no Slack messages and say nothing about Slack. Everything else works as before | No |
 
-To fix it, set the secret or variable as in the next section. Then run the workflow again: `gh workflow run vm-expiry.yml` for the expiry check, a new push or `gh run rerun RUN_ID` for a PR plan, or remove and add `approved` again for a request.
+To fix it, set the secret or variable as in the next section. Then run the workflow again: `gh workflow run vm-expiry.yml` for the expiry check, `gh workflow run drift-check.yml` for the drift check, a new push or `gh run rerun RUN_ID` for a PR plan, or remove and add `approved` again for a request.
 
 ### Other problems
 
@@ -454,16 +729,20 @@ gh variable set VM_APPROVERS --body "senior-login-1,senior-login-2"
 
 | Name | Kind | Used by | What it is for | Example (not a real value) |
 |---|---|---|---|---|
-| `VM_APPROVERS` | Variable | `vm-request` | Comma-separated GitHub logins of the seniors who may approve | `senior-login-1,senior-login-2` |
-| `NETBOX_URL` | Secret | `vm-expiry`, `terraform-plan` | NetBox address | `https://netbox.example.org` |
-| `NETBOX_TOKEN` | Secret | `vm-expiry`, `terraform-plan` | NetBox API token. **Read-only** is enough for both and is safer | `<read-only NetBox token>` |
-| `PROXMOX_ENDPOINT` | Secret | `terraform-plan` | Proxmox API address, for the real plan | `https://pve01.example.org:8006/` |
-| `PROXMOX_API_TOKEN` | Secret | `terraform-plan` | Proxmox API token for the real plan. Use a token with only the `PVEAuditor` role | `terraform-plan@pve!ci=<secret>` |
+| `VM_APPROVERS` | Variable | `vm-request`, `vm-extend` | Comma-separated GitHub logins of the seniors who may approve requests and extensions | `senior-login-1,senior-login-2` |
+| `NETBOX_URL` | Secret | `vm-expiry`, `vm-extend`, `vm-resize`, `drift-check`, `terraform-plan` | NetBox address | `https://netbox.example.org` |
+| `NETBOX_WRITE_TOKEN` | Secret | `vm-extend` | NetBox token that may **change virtual machines**, to set `expires_at`. Store it in the `vm-extend` environment (see the notes) | `<NetBox token with change permission on virtual machines>` |
+| `NETBOX_TOKEN` | Secret | `vm-expiry`, `vm-resize`, `drift-check`, `terraform-plan` | NetBox API token. **Read-only** is enough for all of them and is safer | `<read-only NetBox token>` |
+| `PROXMOX_ENDPOINT` | Secret | `drift-check`, `terraform-plan` | Proxmox API address, for the drift check and the real plan | `https://pve01.example.org:8006/` |
+| `PROXMOX_API_TOKEN` | Secret | `drift-check`, `terraform-plan` | Proxmox API token for the drift check and the real plan. Use a token with only the `PVEAuditor` role | `terraform-plan@pve!ci=<secret>` |
 | `SSH_PUBLIC_KEYS` | Secret | `terraform-plan` | The ops public key(s) as a JSON list, for the real plan | `["ssh-ed25519 AAAA... noc-ops"]` |
+| `SLACK_WEBHOOK_URL` | Secret | `vm-expiry`, `drift-check` | Optional. A Slack incoming webhook for the alerts in [section 12](#12-slack-alerts-optional). Only the issue steps get it | `https://hooks.slack.com/services/<team>/<channel>/<secret>` |
 
 Notes:
 
 - The four Proxmox and NetBox secrets for `terraform-plan` are optional. Without all of them, PRs get a mock plan. Anyone who can push a branch can change the Terraform code in a PR and could send these tokens to their own server, so they **must be read-only** and must never be the tokens used for `apply`. A real plan also needs a self-hosted runner that can reach Proxmox and NetBox.
+- `drift-check` uses the same read-only `PROXMOX_ENDPOINT` and `PROXMOX_API_TOKEN`. Setting them also turns on the real plan for PRs, so the warning above applies. The drift check also needs a runner that can reach Proxmox and NetBox: GitHub-hosted runners (`ubuntu-latest`, used today) can't reach internal servers.
+- `NETBOX_WRITE_TOKEN` is the only write token any workflow gets. Give it a NetBox user whose only permission is *change* on *Virtualization > Virtual machine*. Store it as a secret of the environment `vm-extend` (**Settings → Environments → vm-extend**, deployment branches: `main` only), not as a repository secret: then a workflow changed in a pull request cannot read it. `gh secret set NETBOX_WRITE_TOKEN --env vm-extend` does that. The `vm-extend` workflow uses `NETBOX_URL` from the repository secrets as well.
 - `GITHUB_TOKEN` is created by GitHub for every run. You don't set it.
 - No workflow needs the state store keys or a write token. Those stay on the NOC machine:
 
@@ -482,13 +761,20 @@ Notes:
 | `vm-request` | You, once (`gh label create vm-request`) | Added by the issue form. Only these issues are checked |
 | `approved` | You, once (`gh label create approved`) | A senior approved the request. Adding it starts the `vm-request` workflow |
 | `vm-expiry` | The `vm-expiry` workflow, on its first report | The one daily expiry report |
+| `extend-approved` | You, once (`gh label create extend-approved`) | A senior approved the owner's `/extend` comment. Adding it starts the `vm-extend` workflow, which removes it again |
+| `vm-resize` | You, once (`gh label create vm-resize`) | Added by the **VM resize** issue form. Only these issues are resized |
+| `resize-approved` | You, once (`gh label create resize-approved`) | A senior approved the resize. Adding it starts the `vm-resize` workflow |
+| `vm-drift` | The `drift-check` workflow, on its first report | The one weekly drift report |
 
 ## All workflows
 
 | File | Name | Runs on | Does |
 |---|---|---|---|
 | `.github/workflows/vm-request.yml` | `vm-request` | The `approved` label added to a `vm-request` issue | Checks the approver and the request, writes `terraform.tfvars`, comments on the issue |
-| `.github/workflows/vm-expiry.yml` | `vm-expiry` | Every day 06:00 UTC, or by hand | Lists expired VMs (dry-run), keeps one `vm-expiry` issue |
+| `.github/workflows/vm-expiry.yml` | `vm-expiry` | Every day 06:00 UTC, or by hand | Lists expired VMs (dry-run), keeps one `vm-expiry` issue, warns owners 7 days before expiry, optional Slack alert when the list changes |
+| `.github/workflows/vm-extend.yml` | `vm-extend` | The `extend-approved` label added to a `vm-request` issue | Checks the approver and the owner's `/extend` comment, sets the new `expires_at` in NetBox |
+| `.github/workflows/drift-check.yml` | `drift-check` | Every Monday 07:00 UTC, or by hand | Compares NetBox and Proxmox (read-only), keeps one `vm-drift` issue, optional Slack alert when the list changes |
+| `.github/workflows/vm-resize.yml` | `vm-resize` | The `resize-approved` label added to a `vm-resize` issue | Checks the approver, the VM in NetBox and the new size, writes `terraform.tfvars`, comments the plan on the issue |
 | `.github/workflows/terraform-plan.yml` | `terraform-plan` | Every pull request | Plans the example request, keeps one plan comment on the PR |
 | `.github/workflows/terraform.yml` | `terraform` | Pushes to `main` and PRs that change Terraform, scripts or workflows | `terraform fmt`, `validate`, `test`, and all script tests |
 
@@ -497,5 +783,14 @@ Notes:
 - **Building and removing are manual.** No workflow runs `terraform apply` or `terraform destroy`.
 - **The PR plan comment plans the example request**, not a VM request. It shows the effect of code changes, not of one VM.
 - **Artifacts expire** after the repository's retention period, often before a 90-day VM expires. Keep a copy of the request files ([section 4.1](#41-get-the-request-files)) or rebuild them ([section 9.2](#92-get-the-vms-terraformtfvars)).
-- **An extension changes `created_at`** in NetBox to the date of the new approval, because the check sets `created_at` to the day it runs.
+- **An extension changes only NetBox.** Terraform's files and the Proxmox tag keep the old date, and a `terraform apply` with the old `terraform.tfvars` would undo the extension ([section 8](#8-extend-a-vm)).
+- **The warning goes to the person who opened the request issue**, not to the owner email in the request. If someone else opened it for the owner, they get the warning and must pass it on.
+- **Slack alerts follow the report issue.** Closing a report by hand, or removing its hidden `slack-alerted` line, makes the next run alert the same problems again. A failed "all clear" is not sent again ([section 12.4](#124-when-slack-fails)).
+- **Slack alerts are per workflow run.** A problem that appears and is fixed between two runs is never reported. For drift that is up to a week.
+- **The drift check compares NetBox with Proxmox, not with Terraform's state.** A change made the same way on both sides by hand is not found. Neither is drift in things it doesn't compare, such as the node, the storage or the network bridge.
+- **An extension changes `expires_at` only in NetBox** ([section 8](#8-extend-a-vm)), so the Proxmox tag `expires-<date>` keeps the old date. The drift check doesn't compare dates, so this is not reported.
+- **The resize plan comment has no state**, so it shows every resource as new. Only NOC's `terraform plan` against the VM's state shows the real change ([section 10.4](#104-apply-the-resize-noc)).
+- **After a resize, only the resize's `terraform.tfvars` is right.** The original request's artifact still has the old size. Re-approving the original request (`approved`) would also write the old size.
+- **Anyone who can open an issue can ask to resize any Terraform VM.** The workflow doesn't check that the person who asked owns it. The senior checks that before approving, and NOC checks the owner shown in the plan comment before applying.
+- **One warning per VM and expiry date.** If it is missed, there is no reminder: the next notice is the expiry issue.
 - **The `approved` label stays on the issue after the request is edited.** The label does not mean the current text was approved. The approved version is the one in the artifact of the last successful run.

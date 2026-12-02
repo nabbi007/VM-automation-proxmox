@@ -5,8 +5,13 @@
 | `vm_request.py` | Checks a VM request (JSON or YAML) and writes the `terraform.tfvars` for it |
 | `netbox_expired_vms.py` | Lists NetBox VMs whose `expires_at` is in the past (cleanup, dry-run by default) |
 | `vm_expiry_issue.py` | Keeps one GitHub issue that lists the expired VMs (used by the daily `vm-expiry` workflow) |
+| `expiry_warning.py` | Warns the owner on the request issue when a VM expires within 7 days, once per VM and date (used by the daily `vm-expiry` workflow) |
+| `slack_alert.py` | Optional Slack alerts for the expiry and drift reports: sent only when the list of problems changes, plus one "all clear" (used by `vm_expiry_issue.py` and `drift_check.py`) |
+| `drift_check.py` | Compares NetBox and Proxmox for every Terraform-managed VM (read-only) and keeps one GitHub issue listing the drift (used by the weekly `drift-check` workflow) |
+| `vm_resize.py` | Checks a resize request (issue form `vm-resize.yml`) against NetBox and the request limits, refuses a disk shrink, and writes the VM's new `terraform.tfvars` (used by the `vm-resize` workflow) |
+| `vm_extend.py` | Sets a new `expires_at` in NetBox after the owner's `/extend <days>` comment and a senior's `extend-approved` label (used by the `vm-extend` workflow) |
 | `check_setup.py` | Read-only check, before the first real build, that Terraform, NetBox, Proxmox, the template and the storage are ready (`docs/RUNBOOK.md`, section 4.3) |
-| `pr_plan_comment.py` | Posts the Terraform plan as one PR comment, with secrets removed (used by the `terraform-plan` workflow) |
+| `pr_plan_comment.py` | Posts the Terraform plan as one PR or issue comment, with secrets removed (used by the `terraform-plan` and `vm-resize` workflows) |
 
 ## VM requests: `vm_request.py`
 
@@ -131,6 +136,56 @@ To try it by hand with a saved report:
 GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo python3 scripts/vm_expiry_issue.py expired.json
 ```
 
+### Warning before expiry: `expiry_warning.py`
+
+The same daily `vm-expiry` run then warns owners, in two steps so each token goes only where it is needed:
+
+1. `expiry_warning.py find --days 7` (NetBox token, read-only) writes the VMs whose `expires_at` is from today to today + 7 to `out/expiring.json`.
+2. `expiry_warning.py post out/expiring.json` (GitHub token only) comments on each VM's request issue. The issue is the VM's NetBox `ticket` (`GH-42` = issue 42), and the comment mentions the person who opened it and says how many days are left.
+
+Each warning has a hidden marker `<!-- vm-expiry-warning vm=<id> expires=<date> -->`. If a bot comment with that marker is already on the issue, nothing is posted. So there is one warning per VM and expiry date; an extended VM is warned again for its new date. Issues without the `vm-request` label and pull requests are never commented on.
+
+### Extending a VM: `vm_extend.py` and the `vm-extend` workflow
+
+1. The owner (the person who opened the request issue) comments `/extend 30`.
+2. A senior from `VM_APPROVERS`, not the owner, adds the label `extend-approved`. That starts `.github/workflows/vm-extend.yml`.
+3. `vm_extend.py` reads the owner's newest `/extend` comment written before the label, finds the one Terraform-managed NetBox VM with `ticket = GH-<issue>`, and checks that `expires_at + days` is after today and at most 90 days from today. Only then it sets `expires_at` in NetBox. Proxmox is not touched.
+4. It comments the result (extended, or refused and why) and removes the label. Each `/extend` comment works once.
+
+**Setup:** create the label `extend-approved`, and set `NETBOX_WRITE_TOKEN` (a NetBox token that may change virtual machines) as a secret of the environment `vm-extend`, limited to `main`. The extension changes only NetBox: don't `terraform apply` the VM's old `terraform.tfvars` afterwards (see `docs/RUNBOOK.md`, section 8).
+
+### Resizing a VM: `vm_resize.py` and the `vm-resize` workflow
+
+1. Someone opens an issue with the **VM resize** form (`.github/ISSUE_TEMPLATE/vm-resize.yml`, label `vm-resize`): VM name, new CPU, new RAM, new disk, reason.
+2. A senior from `VM_APPROVERS`, not the person who opened it, adds `resize-approved`. That starts `.github/workflows/vm-resize.yml`.
+3. `vm_resize.py` checks the approver and the sizes (the limits of `vm_request.py`), finds the VM in NetBox (it must have `managed_by = terraform` and must not have expired), refuses a smaller disk or no change, and writes the new `terraform.tfvars`. Only the size comes from the issue. Owner, purpose, ticket, `created_at`, `expires_at` and the VLAN (from the primary IP) come from NetBox, so an extension is kept. A refusal is commented on the issue and the label is removed.
+4. The tfvars is planned with the mock providers and uploaded as the artifact `vm-resize-<issue>`. `pr_plan_comment.py --about-file` posts one plan comment on the issue, with the old and new size.
+
+The workflow uses the read-only `NETBOX_TOKEN` and changes nothing. NOC applies the tfvars by hand (`docs/RUNBOOK.md`, section 10). **Setup:** create the labels `vm-resize` and `resize-approved`.
+
+## Drift check: `drift_check.py` and the `drift-check` workflow
+
+`.github/workflows/drift-check.yml` runs every Monday at 07:00 UTC, and by hand under **Actions → drift-check → Run workflow**.
+
+1. `drift_check.py check --json out/drift.json` (NetBox and Proxmox tokens, both read-only) prints one line per problem and exits 2 if there is drift, 0 if not, 1 on an error:
+   - a VM in NetBox with `managed_by = terraform` that is not in Proxmox;
+   - a VM in Proxmox with the `terraform` tag that is not in NetBox;
+   - a VM whose CPU (cores × sockets), RAM, boot disk size or IP (cloud-init `ipconfig0` against the NetBox primary IPv4) differs;
+   - a VM whose IP address is the same but whose prefix length differs, as its own line (`ip prefix length differs for ...`);
+   - a VM that is managed by Terraform in NetBox but has lost its `terraform` tag in Proxmox. The tags are read from the VM's own config, not from the cluster list, which is a cache;
+   - a name used twice, so the two sides can't be matched.
+2. `drift_check.py issue out/drift.json` (GitHub token only) keeps one issue labelled `vm-drift`, with the same open / update / close / duplicates logic as the expiry report (`sync_issue` in `vm_expiry_issue.py`).
+
+Proxmox is read through `GET /cluster/resources?type=vm` and `GET /nodes/<node>/qemu/<vmid>/config`, so the token needs only `VM.Audit` (the `PVEAuditor` role). Errors show only the request path, never the Proxmox address.
+
+**Setup:** the repository secrets `NETBOX_URL`, `NETBOX_TOKEN`, `PROXMOX_ENDPOINT` and `PROXMOX_API_TOKEN`. Until all four are set, the workflow skips with a notice ("drift-check skipped") that names the missing ones, and does not fail. The runner must reach both servers, so in practice a self-hosted runner.
+
+## Slack alerts: `slack_alert.py`
+
+Optional, for the `vm-expiry` and `drift-check` workflows. With the repository secret `SLACK_WEBHOOK_URL` set, `vm_expiry_issue.py` and `drift_check.py issue` post to Slack only when the list of problems changed since the last alert, and one "all clear" when it becomes empty. Without the secret they send nothing and print nothing about Slack.
+
+The last alerted list is kept in the open report issue as a hidden line `<!-- slack-alerted: <hash>,<hash> -->`, one short hash per problem. No open issue means the last state was "all clear". The line is moved only after Slack accepted the message, so a failed alert is sent again on the next run. The issue is always updated first, and a Slack error fails the run after that. The webhook URL is never printed. Values from NetBox and Proxmox are escaped, so they can't add links or `<!channel>` mentions. Details: `docs/RUNBOOK.md`, section 12.
+
 ## Plan on every pull request: `pr_plan_comment.py` and the `terraform-plan` workflow
 
 `.github/workflows/terraform-plan.yml` runs on every pull request. It plans the example request `examples/vm-request.example.json` and keeps **one** comment on the PR with the plan. Every new push updates that same comment.
@@ -174,6 +229,11 @@ python3 -m unittest discover -s scripts/tests -v    # from the repo root
 - `test_vm_request.py`: good and bad requests (each field and limit, the 90-day rule, JSON and YAML), the tfvars output and escaping, issue form parsing, and a check that the issue form matches the script and the VLAN config, and the state key (one key per name, bad names refused).
 - `test_netbox_expired_vms.py`: starts a fake NetBox HTTP server on `127.0.0.1` that returns paginated VM lists.
 - `test_vm_expiry_issue.py`: a fake GitHub API and a fake NetBox. It covers the issue text (columns, sorting, escaping), opening, updating, leaving an unchanged issue alone, closing, duplicates, pagination, errors that must not close the issue, a full open → update → close run from NetBox data, and checks on the workflow file (schedule, dry-run, secrets).
+- `test_expiry_warning.py`: a fake NetBox and a fake GitHub (`tests/fakes.py`). The 7-day window (today and day 7 included), the comment text and mention, never twice for the same VM and date (reruns, later days, a marker pasted by a person, a marker on a later page), a new warning for a new date, skipped tickets and issues, one failing VM not blocking the others, a full find → post run over several days, and the workflow steps and their tokens.
+- `test_vm_extend.py`: the same fakes. A successful extension (only `expires_at` changes, the label is removed), the 90-day limit (exactly 90 allowed, more refused), and refusals: not a senior, the owner approving, no `VM_APPROVERS`, no or invalid `/extend`, commands by others, comments written or edited after the label, a command used twice, no or two VMs in NetBox, hand-built VMs, missing secrets. Also a NetBox outage and the workflow file.
+- `test_vm_resize.py`: the same fakes. The limits (same as a request), a refused disk shrink, refused non-senior and self-approval, a VM that is missing or not managed by Terraform, expired, or has bad NetBox data, all size problems listed at once, a NetBox outage; the tfvars matches what `vm_request.py` writes for that VM and keeps an extended `expires_at`; the issue form matches the script; the plan comment on the issue (created, then updated); the workflow file. If `terraform` is installed and `terraform/` is initialised, Terraform checks the generated tfvars too.
+- `test_drift_check.py`: a fake NetBox, a fake Proxmox and a fake GitHub (`tests/fakes.py`). No drift (also with hand-built VMs, untagged VMs, templates and containers around, two sockets, a virtio disk), each kind of drift on its own (missing in Proxmox, missing in NetBox, CPU, RAM, disk, IP address and prefix, lost tag, name used twice, missing values), one line per problem, only GET requests, NetBox and Proxmox errors that report nothing and show no address; the issue (open, update each week, unchanged, close, duplicates, other issues untouched, escaping, bad reports); a three-week end-to-end run; the workflow file, and its skip step run with `bash`.
+- `test_slack_alert.py`: a fake Slack webhook with the fake GitHub, NetBox and Proxmox. New problems (one message), the same problems again (none, also in another order and on reruns), a changed list (only the new ones, with new and resolved counts), all clear (once, then nothing), no secret (nothing sent, nothing printed), the secret added later, failed alerts sent again next run, a failed all clear, an unreachable webhook and Slack error text never showing the URL, escaping, both reports, and a run from NetBox and Proxmox to Slack. The test base sets `SLACK_WEBHOOK_URL` to empty, so a real webhook in your shell is never used.
 - `test_check_setup.py`: a fake NetBox, a fake Proxmox (also over HTTPS with a self-signed certificate, if `openssl` is installed) and a stub `terraform`. Good and bad cases for every check, values read in Terraform's order, only read requests sent, and no token printed even when a server echoes it back.
 - `test_runbook.py`: checks `docs/RUNBOOK.md` against the repository. It fails if the runbook names a workflow file, script, workflow name, script subcommand or option, repository path or section link that does not exist, or leaves out a workflow file, secret or variable that the workflows use.
 - `test_pr_plan_comment.py`: a fake GitHub API. It covers the comment text (mock, real, failed, did not run, fork, code fence that PR text can't close, cutting long plans), redaction (secret values and token shapes, checked in the comment, the job summary, stdout, stderr and everything sent to GitHub), create / update / unchanged / duplicates / other people's comments / pagination / forks / errors, and the workflow's own shell steps run with a stub `terraform` (mock vs real mode, secrets exported only in real mode, the raw plan never printed).

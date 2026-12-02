@@ -1,0 +1,59 @@
+name: VM resize
+description: Change the CPU, RAM or disk size of an existing VM. A senior approves it by adding the "resize-approved" label.
+title: "VM resize: "
+labels: ["vm-resize"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Fill in every field with the **new** size, also the ones that stay the same. When a senior adds the
+        **resize-approved** label, a workflow checks the VM in NetBox and the new sizes, and comments the
+        Terraform plan here. Nothing is changed until NOC applies it.
+
+        Limits: 1 to 16 CPU cores, 1 to 64 GiB RAM, 8 to 500 GiB disk. **The disk can only grow, never shrink.**
+
+  # The headings below must match RESIZE_FIELDS in scripts/vm_resize.py. A test checks it.
+  - type: input
+    id: name
+    attributes:
+      label: VM name
+      description: The name of the existing VM, for example `dev-kafka-test`.
+      placeholder: dev-kafka-test
+    validations:
+      required: true
+
+  - type: input
+    id: cpu
+    attributes:
+      label: New CPU cores
+      description: Whole number, 1 to 16.
+      placeholder: "4"
+    validations:
+      required: true
+
+  - type: input
+    id: ram_gb
+    attributes:
+      label: New RAM (GiB)
+      description: Whole number, 1 to 64.
+      placeholder: "8"
+    validations:
+      required: true
+
+  - type: input
+    id: disk_gb
+    attributes:
+      label: New disk (GiB)
+      description: Whole number, 8 to 500. Not smaller than the disk is now.
+      placeholder: "80"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reason
+    attributes:
+      label: Reason
+      description: Why the VM needs the new size. At most 200 characters.
+      placeholder: The load test needs more memory
+    validations:
+      required: true

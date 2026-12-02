@@ -11,6 +11,9 @@ on:
       - ".github/workflows/terraform.yml"
       - ".github/workflows/vm-request.yml"
       - ".github/workflows/vm-expiry.yml"
+      - ".github/workflows/vm-extend.yml"
+      - ".github/workflows/vm-resize.yml"
+      - ".github/workflows/drift-check.yml"
       - ".github/workflows/terraform-plan.yml"
   pull_request:
     paths:
@@ -21,6 +24,9 @@ on:
       - ".github/workflows/terraform.yml"
       - ".github/workflows/vm-request.yml"
       - ".github/workflows/vm-expiry.yml"
+      - ".github/workflows/vm-extend.yml"
+      - ".github/workflows/vm-resize.yml"
+      - ".github/workflows/drift-check.yml"
       - ".github/workflows/terraform-plan.yml"
 
 permissions:
@@ -99,8 +105,9 @@ jobs:
         run: python -m pip install -r scripts/requirements.txt
 
       # netbox_expired_vms.py (fake NetBox server), vm_request.py (good and
-      # bad requests, issue form parsing), vm_expiry_issue.py (fake GitHub and
-      # fake NetBox) and pr_plan_comment.py (fake GitHub, redaction, and the
+      # bad requests, issue form parsing), vm_expiry_issue.py, expiry_warning.py,
+      # vm_extend.py and vm_resize.py (fake GitHub and fake NetBox), drift_check.py
+      # (fake NetBox, fake Proxmox and fake GitHub), slack_alert.py (fake Slack) and pr_plan_comment.py (fake GitHub, redaction, and the
       # terraform-plan workflow steps with a stub terraform), check_setup.py (fake
       # NetBox and Proxmox), and the runbook check (docs/RUNBOOK.md against the
       # real files). No credentials needed.
