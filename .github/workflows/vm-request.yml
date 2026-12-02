@@ -47,7 +47,7 @@ jobs:
             reason="the repository variable VM_APPROVERS is not set, so nobody can approve yet"
           elif ! printf '%s\n' "$APPROVERS" | tr ',' '\n' | tr -d ' ' | grep -Fxqi -- "$APPROVER"; then
             reason="@$APPROVER is not in VM_APPROVERS"
-          elif [ "$(printf '%s' "$APPROVER" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$AUTHOR" | tr 'A-Z' 'a-z')" ]; then
+          elif [ "$(printf '%s' "$APPROVER" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$AUTHOR" | tr '[:upper:]' '[:lower:]')" ]; then
             reason="a request cannot be approved by the person who opened it"
           fi
           if [ -n "$reason" ]; then

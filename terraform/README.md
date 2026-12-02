@@ -32,7 +32,7 @@ terraform validate
 terraform test
 ```
 
-`-backend=false` installs the providers without touching the state store. Tests and `validate` use no state, so they need no bucket and no credentials. CI runs the same command.
+`-backend=false` installs the providers without touching the state store. Tests and `validate` use no state, so they need no bucket and no credentials. CI runs the same command. `make check` in the repository root runs these three, `terraform fmt -check`, and every other check in the repository.
 
 The tests replace both providers with mocks. NetBox "returns" the prefix `10.99.99.0/24` and the IP `10.99.99.42/24` (see `tests/mocks/netbox.tfmock.hcl`). They check:
 

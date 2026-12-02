@@ -12,6 +12,7 @@
 | `vm_extend.py` | Sets a new `expires_at` in NetBox after the owner's `/extend <days>` comment and a senior's `extend-approved` label (used by the `vm-extend` workflow) |
 | `check_setup.py` | Read-only check, before the first real build, that Terraform, NetBox, Proxmox, the template and the storage are ready (`docs/RUNBOOK.md`, section 4.3) |
 | `pr_plan_comment.py` | Posts the Terraform plan as one PR or issue comment, with secrets removed (used by the `terraform-plan` and `vm-resize` workflows) |
+| `workflow_shellcheck.py` | Runs `shellcheck` on the shell code of every `run:` step in `.github/workflows`. Prints how to install `shellcheck`, and skips, if it is not installed (used by `make check`) |
 
 ## VM requests: `vm_request.py`
 
@@ -237,7 +238,10 @@ python3 -m unittest discover -s scripts/tests -v    # from the repo root
 - `test_check_setup.py`: a fake NetBox, a fake Proxmox (also over HTTPS with a self-signed certificate, if `openssl` is installed) and a stub `terraform`. Good and bad cases for every check, values read in Terraform's order, only read requests sent, and no token printed even when a server echoes it back.
 - `test_runbook.py`: checks `docs/RUNBOOK.md` against the repository. It fails if the runbook names a workflow file, script, workflow name, script subcommand or option, repository path or section link that does not exist, or leaves out a workflow file, secret or variable that the workflows use.
 - `test_pr_plan_comment.py`: a fake GitHub API. It covers the comment text (mock, real, failed, did not run, fork, code fence that PR text can't close, cutting long plans), redaction (secret values and token shapes, checked in the comment, the job summary, stdout, stderr and everything sent to GitHub), create / update / unchanged / duplicates / other people's comments / pagination / forks / errors, and the workflow's own shell steps run with a stub `terraform` (mock vs real mode, secrets exported only in real mode, the raw plan never printed).
+- `test_end_to_end.py`: one VM's whole life with the shared fakes (`tests/fakes.py`) and Terraform's mock providers, each step on its own fixed date: request issue, `approved` and the workflow's approver check, `vm_request.py`, `terraform test` (the VM is then put in the fake NetBox and Proxmox from the plan), the 7-day warning (once), `/extend 30` with `extend-approved`, a resize with its plan comment, a drift check with no drift, a new warning for the new date, and the expiry: the daily issue and exactly one Slack alert over two days. Needs `terraform` and an initialised `terraform/`, otherwise it is skipped (`make check` makes it fail instead).
+- `test_workflow_shellcheck.py`: a stub `shellcheck`. Which shell a step uses (step, job, workflow, default bash), other shells left out, `${{ }}` replaced before the check, every `run:` step of the real workflows read, the skip when `shellcheck` is not installed, a reported problem, and that the `Makefile` and the `make-check` CI job run every check.
 
 No GitHub, NetBox, Proxmox or credentials are needed.
+`make check` in the repository root runs these tests together with the Terraform checks, `actionlint` and `shellcheck` (see the top-level `README.md`).
 CI runs them in the `scripts` job of `.github/workflows/terraform.yml`.
 The `check` job there also turns `examples/vm-request.example.json` into tfvars and runs the `tests/request` Terraform check on it.

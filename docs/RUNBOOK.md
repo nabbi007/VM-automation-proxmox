@@ -641,6 +641,51 @@ The report issue is always updated first. Then:
 | `could not be reached` | Slack is down or blocked from the runner. Wait for the next run |
 | `the Slack webhook URL is not an http(s) URL` | The secret holds something else. Set it again |
 
+## 13. Run every check (`make check`)
+
+Before you push a change to this repository, run this from the repository root:
+
+```sh
+make check
+```
+
+It needs no servers and no credentials: Terraform uses mock providers and the script tests use fakes. It stops at the first step that fails.
+
+| Step | What it runs |
+|---|---|
+| 1 | `terraform fmt -check` on `terraform/` |
+| 2 | `terraform init -backend=false` (no state store is used, and the lock file is not changed) |
+| 3 | `terraform validate` |
+| 4 | `terraform test`, then again for the tfvars that `scripts/vm_request.py check` writes from the example request |
+| 5 | All Python script tests in `scripts/tests`, except the end-to-end test |
+| 6 | The end-to-end test, `scripts/tests/test_end_to_end.py` (see below) |
+| 7 | `actionlint` on every workflow in `.github/workflows` |
+| 8 | `shellcheck` on the shell code inside the workflows (`scripts/workflow_shellcheck.py` takes it out of each `run:` step) |
+
+**The end-to-end test** walks one VM through its whole life with the fakes in `scripts/tests/fakes.py`: the request issue, the `approved` label and the workflow's approver check, the tfvars, a Terraform plan with the mock providers, the VM in the fake NetBox and Proxmox (built from the plan, as `terraform apply` would), the warning 7 days before expiry, `/extend 30` and `extend-approved`, a resize, a drift check with no drift, and the expiry: the daily issue lists the VM and Slack gets exactly one alert. Each step has its own fixed date, so the result never depends on today. Run it alone with `make e2e`. It needs an initialised `terraform/`; `make check` runs `terraform init` first.
+
+**What you need:** `make`, Terraform 1.10 or newer (CI uses 1.17), Python 3.10 or newer, and PyYAML (`pip install -r scripts/requirements.txt`).
+
+**`actionlint` and `shellcheck` are optional.** If one is not installed, its step prints how to install it and is skipped. The last lines of the output say what was skipped. To install them:
+
+```sh
+sudo apt-get install shellcheck      # Debian, Ubuntu. macOS: brew install shellcheck
+brew install actionlint              # or: go install github.com/rhysd/actionlint/cmd/actionlint@latest
+```
+
+**One step alone:** `make tf-fmt`, `make tf-validate`, `make tf-test`, `make tf-test-request`, `make py-test`, `make e2e`, `make actionlint` or `make shellcheck`.
+
+**In CI:** the `make-check` job of the `terraform` workflow runs `make check` on every pull request. There both tools are installed, and the job fails if one is missing, so nothing is skipped.
+
+| If this fails | Do this |
+|---|---|
+| `terraform fmt -check` | Run `terraform -chdir=terraform fmt -recursive` and commit the result |
+| `terraform init` | The providers could not be downloaded, or the lock file does not match. Check the network, then `terraform/.terraform.lock.hcl` |
+| A Python test | Run that file alone, for example `python3 -m unittest scripts/tests/test_runbook.py -v` |
+| The end-to-end test | The failing line names the step. The plans it read are not kept: rerun it with `python3 -m unittest scripts/tests/test_end_to_end.py -v` |
+| `actionlint` | The message gives the workflow file, line and column |
+| `shellcheck` | The message gives the workflow file, job and step. Line numbers count from the first line of that step's `run:` text. Each code (`SC2086`) is explained at `https://www.shellcheck.net/wiki/` |
+
 ---
 
 ## When something fails
@@ -776,7 +821,7 @@ Notes:
 | `.github/workflows/drift-check.yml` | `drift-check` | Every Monday 07:00 UTC, or by hand | Compares NetBox and Proxmox (read-only), keeps one `vm-drift` issue, optional Slack alert when the list changes |
 | `.github/workflows/vm-resize.yml` | `vm-resize` | The `resize-approved` label added to a `vm-resize` issue | Checks the approver, the VM in NetBox and the new size, writes `terraform.tfvars`, comments the plan on the issue |
 | `.github/workflows/terraform-plan.yml` | `terraform-plan` | Every pull request | Plans the example request, keeps one plan comment on the PR |
-| `.github/workflows/terraform.yml` | `terraform` | Pushes to `main` and PRs that change Terraform, scripts or workflows | `terraform fmt`, `validate`, `test`, and all script tests |
+| `.github/workflows/terraform.yml` | `terraform` | Every pull request, and pushes to `main` that change Terraform, scripts, docs or workflows | `terraform fmt`, `validate`, `test`, and all script tests. On pull requests also `make check` ([section 13](#13-run-every-check-make-check)) |
 
 ## Known limits
 
