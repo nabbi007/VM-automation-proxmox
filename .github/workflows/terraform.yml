@@ -123,7 +123,7 @@ jobs:
 
       # The Go version that go.mod pins. Only the standard library is used:
       # there is no go.sum, so there are no modules to cache.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -221,7 +221,7 @@ jobs:
         run: python -m pip install -r scripts/requirements.txt -r scripts/requirements-dev.txt
 
       # Go for the VM portal, at the version that go.mod pins.
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
