@@ -1,0 +1,47 @@
+{{define "title"}}{{.Row.Name}} - VM portal{{end}}
+{{define "content"}}
+{{with .Row}}
+<p><a href="/">All VMs</a></p>
+<h2>{{.Name}}</h2>
+
+{{if $.Opened}}
+<p class="notice" id="opened">
+  {{if $.New}}Delete request opened:{{else}}A delete request was already open:{{end}}
+  <a href="{{.DeleteRequest.URL}}">#{{.DeleteRequest.Number}}</a>.
+  Nothing has been deleted: NOC removes the VM.
+</p>
+{{end}}
+{{if $.Warning}}<p class="warning">{{$.Warning}}</p>{{end}}
+
+<table><tbody><tr class="row-{{.State}}"><td id="state">
+  {{if eq .State "expired"}}Expired: {{days_text .Row}}.
+  {{else if eq .State "soon"}}Expires within {{warn_days}} days: {{days_text .Row}} left.
+  {{else if eq .State "ok"}}{{days_text .Row}} days left.
+  {{else}}No valid expiry date in NetBox.{{end}}
+</td></tr></tbody></table>
+
+<dl class="details" id="details">
+  <dt>NetBox ID</dt><dd>{{.ID}}</dd>
+  <dt>Status</dt><dd>{{or .Status "—"}}</dd>
+  <dt>Owner</dt><dd>{{or .Owner "—"}}</dd>
+  <dt>IP</dt><dd>{{or .IP "—"}}</dd>
+  <dt>VLAN</dt><dd>{{num .VLAN}}</dd>
+  <dt>CPU</dt><dd>{{num .CPU}}</dd>
+  <dt>RAM</dt><dd>{{gib .RAMMB}}</dd>
+  <dt>Disk</dt><dd>{{gib .DiskMB}}</dd>
+  <dt>Created</dt><dd>{{or .CreatedAt "—"}}</dd>
+  <dt>Expires</dt><dd>{{or .ExpiresAt "—"}}</dd>
+  <dt>Days left</dt><dd>{{days_text .Row}}</dd>
+  <dt>Request issue</dt><dd>{{if issue_url .IssueNumber}}<a href="{{issue_url .IssueNumber}}">#{{.IssueNumber}}</a>{{else}}{{.Ticket}}{{end}}</dd>
+  {{range .Other}}
+  <dt>{{.Name}}</dt><dd>{{.Value}}</dd>
+  {{end}}
+</dl>
+
+{{if .Expired}}
+<h3>Remove this VM</h3>
+<p>The VM has expired. "Request delete" opens a GitHub issue with the label <code>vm-delete</code> that asks NOC to remove it. It deletes nothing by itself.</p>
+{{template "_delete.html" .}}
+{{end}}
+{{end}}
+{{end}}

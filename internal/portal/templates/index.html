@@ -1,0 +1,57 @@
+{{define "content"}}
+<p class="legend">
+  <span class="row-ok">more than {{warn_days}} days left</span>
+  <span class="row-soon">{{warn_days}} days or fewer</span>
+  <span class="row-expired">expired</span>
+  <span class="row-unknown">no valid expiry date</span>
+</p>
+<p id="summary">{{.Total}} VM{{if ne .Total 1}}s{{end}} as of {{.Today}}: {{.Counts.expired}} expired, {{.Counts.soon}} expire within {{warn_days}} days.</p>
+
+<form class="filter" method="get" action="/">
+  <label>Owner
+    <select name="owner">
+      <option value="">All owners</option>
+      {{range .Owners}}
+      <option value="{{.}}"{{if same_owner . $.Owner}} selected{{end}}>{{.}}</option>
+      {{end}}
+    </select>
+  </label>
+  <label><input type="checkbox" name="expired" value="1"{{if .ExpiredOnly}} checked{{end}}> Expired only</label>
+  <button type="submit">Filter</button>
+  {{if or .Owner .ExpiredOnly}}<a href="/">Show all</a>{{end}}
+</form>
+
+{{if .Warning}}<p class="warning">{{.Warning}}</p>{{end}}
+
+{{if .Rows}}
+<p>Showing {{len .Rows}} of {{.Total}}.</p>
+<table id="vms">
+  <thead>
+    <tr>
+      <th>VM</th><th>Owner</th><th>IP</th><th>CPU</th><th>RAM</th><th>Disk</th><th>VLAN</th>
+      <th>Created</th><th>Expires</th><th>Days left</th><th>Request</th><th>Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .Rows}}
+    <tr class="row-{{.State}}" data-vm="{{.ID}}">
+      <td><a href="/vm/{{.ID}}">{{.Name}}</a></td>
+      <td>{{or .Owner "—"}}</td>
+      <td>{{or .IP "—"}}</td>
+      <td class="num">{{num .CPU}}</td>
+      <td class="num">{{gib .RAMMB}}</td>
+      <td class="num">{{gib .DiskMB}}</td>
+      <td class="num">{{num .VLAN}}</td>
+      <td>{{or .CreatedAt "—"}}</td>
+      <td>{{or .ExpiresAt "—"}}</td>
+      <td>{{days_text .Row}}</td>
+      <td>{{if issue_url .IssueNumber}}<a href="{{issue_url .IssueNumber}}">#{{.IssueNumber}}</a>{{else}}—{{end}}</td>
+      <td>{{if .Expired}}{{template "_delete.html" .}}{{end}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{else}}
+<p id="empty">No VM matches the filter.</p>
+{{end}}
+{{end}}

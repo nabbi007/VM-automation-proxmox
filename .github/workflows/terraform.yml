@@ -1,26 +1,24 @@
 name: terraform
 
 on:
+  # Every push to main and every pull request, whatever they change. A secret
+  # can be in any file, so the gitleaks job below must see every change; and
+  # the make-check job runs the same command a person runs before pushing.
   push:
     branches: [main]
-    paths:
-      - "terraform/**"
-      - "scripts/**"
-      - "docs/**"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/workflows/terraform.yml"
-      - ".github/workflows/vm-request.yml"
-      - ".github/workflows/vm-expiry.yml"
-      - ".github/workflows/vm-extend.yml"
-      - ".github/workflows/vm-resize.yml"
-      - ".github/workflows/drift-check.yml"
-      - ".github/workflows/terraform-plan.yml"
-  # Every pull request, whatever it changes: the make-check job below runs
-  # the same command a person runs before pushing.
   pull_request:
 
 permissions:
   contents: read
+
+env:
+  # The gitleaks release that the "gitleaks" and "make-check" jobs install.
+  # The download is checked against this sha256 before it is unpacked, so a
+  # replaced release file cannot run here. To update: take both values from
+  # gitleaks_<version>_checksums.txt of the new release (the linux_x64 line),
+  # and set the same version in .pre-commit-config.yaml.
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 concurrency:
   group: terraform-${{ github.ref }}
@@ -29,6 +27,9 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # checkout only
     defaults:
       run:
         working-directory: terraform
@@ -39,9 +40,9 @@ jobs:
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: "~1.17"
           terraform_wrapper: false
@@ -52,7 +53,7 @@ jobs:
       # The key changes only when the lock file changes, i.e. when a provider
       # version changes. Otherwise the providers are restored instead of downloaded.
       - name: Cache provider plugins
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.TF_PLUGIN_CACHE_DIR }}
           key: terraform-plugins-${{ runner.os }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
@@ -84,10 +85,13 @@ jobs:
   # Script tests. They need no NetBox, Proxmox or credentials.
   scripts:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout only
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -104,30 +108,125 @@ jobs:
       - name: Test the scripts
         run: python -m unittest discover -s scripts/tests -v
 
+  # The VM portal (Go: cmd/portal and internal/). Its tests use a fake NetBox
+  # and a fake GitHub on 127.0.0.1. No credentials needed.
+  portal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout only
+    env:
+      # The portal is Go only, no C code.
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The Go version that go.mod pins. Only the standard library is used:
+      # there is no go.sum, so there are no modules to cache.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: go vet
+        run: go vet ./...
+
+      # gofmt -l lists the files that are not formatted. Any such file fails.
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Not formatted. Run 'gofmt -w cmd internal' and commit the result:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go test
+        run: go test ./...
+
+  # Secret scanning with gitleaks, on every push to main and every pull
+  # request: the full git history, with the rules and allowlists of
+  # .gitleaks.toml. Any finding fails the job. Found secrets are not printed
+  # (--redact), only the rule, the file, the line and the commit.
+  # What to do then: docs/RUNBOOK.md, section 15. No credentials.
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # checkout only
+    steps:
+      # fetch-depth 0: every commit of every branch and tag, not only the last one.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      # The pinned gitleaks release (see "env:" at the top), checked by its
+      # sha256 before it is unpacked.
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: gitleaks version
+        run: gitleaks version
+
+      # The rules must find a made-up token of each kind, and the allowlists
+      # must leave out only the made-up values they name. VM_GITLEAKS=require:
+      # the tests that need gitleaks fail instead of being skipped.
+      - name: The rules find each kind of token
+        env:
+          VM_GITLEAKS: require
+        run: python3 -m unittest scripts/tests/test_secret_scan.py -v
+
+      # "git log -p --all": every commit that this clone has. Exit code 1 on
+      # any finding.
+      - name: Scan the full git history
+        run: gitleaks git . --config .gitleaks.toml --no-banner --redact --verbose
+
   # Every check in one command, the same one people run locally: "make check"
-  # (see the Makefile). It runs the two jobs above again, plus actionlint on
-  # the workflows and shellcheck on their shell code. Pull requests only.
+  # (see the Makefile). It runs the jobs above again, plus actionlint on the
+  # workflows, shellcheck on their shell code, ruff and mypy on the Python in
+  # scripts/, and the test coverage of the scripts. Pull requests only.
   # No credentials: mock providers and fakes.
   make-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # checkout only
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
       ACTIONLINT_VERSION: "1.7.7"
+      ACTIONLINT_SHA: 03d0035246f3e81f36aed592ffb4bebf33a03106 # v1.7.7
 
     steps:
-      - uses: actions/checkout@v4
+      # fetch-depth 0: "make secrets" scans the full git history.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
-      - name: Install PyYAML
-        run: python -m pip install -r scripts/requirements.txt
+      # PyYAML; ruff, mypy, the type stubs and coverage at the versions
+      # pinned in scripts/requirements-dev.txt.
+      - name: Install PyYAML, ruff, mypy and coverage
+        run: python -m pip install -r scripts/requirements.txt -r scripts/requirements-dev.txt
 
-      - uses: hashicorp/setup-terraform@v3
+      # Go for the VM portal, at the version that go.mod pins.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: "~1.17"
           terraform_wrapper: false
@@ -136,28 +235,59 @@ jobs:
         run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
 
       - name: Cache provider plugins
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.TF_PLUGIN_CACHE_DIR }}
           key: terraform-plugins-${{ runner.os }}-${{ hashFiles('terraform/.terraform.lock.hcl') }}
           restore-keys: |
             terraform-plugins-${{ runner.os }}-
 
-      # actionlint's own download script, at a fixed version. shellcheck is
-      # already on GitHub's Ubuntu runners.
+      # actionlint's own download script, at a fixed version. The script is
+      # fetched by the commit SHA of that version's tag (ACTIONLINT_SHA), so a
+      # moved tag cannot change what runs here. shellcheck is already on
+      # GitHub's Ubuntu runners.
       - name: Install actionlint
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -sSfL "https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash" -o "$RUNNER_TEMP/download-actionlint.bash"
+          curl -sSfL "https://raw.githubusercontent.com/rhysd/actionlint/${ACTIONLINT_SHA}/scripts/download-actionlint.bash" -o "$RUNNER_TEMP/download-actionlint.bash"
           bash "$RUNNER_TEMP/download-actionlint.bash" "$ACTIONLINT_VERSION" "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The pinned gitleaks release (see "env:" at the top), checked by its
+      # sha256 before it is unpacked.
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/bin" gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # "make check" skips a tool that is not installed. In CI nothing may be
       # skipped, so fail here if one is missing.
-      - name: actionlint and shellcheck are installed
+      - name: Go, actionlint, shellcheck, gitleaks, ruff, mypy and coverage are installed
         run: |
+          go version
           actionlint -version
+          gitleaks version
           shellcheck --version
+          ruff --version
+          mypy --version
+          python -m coverage --version
 
       - name: make check
         run: make check
+
+      # The coverage report of "make check" as web pages: download the
+      # artifact and open index.html to see, per script, which lines no test
+      # ran. Also uploaded when the coverage step failed, which is when it is
+      # needed most. If an earlier step failed there is no report: only a
+      # warning then.
+      - name: Upload the coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-html
+          path: htmlcov
+          if-no-files-found: warn

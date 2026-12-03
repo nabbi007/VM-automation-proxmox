@@ -76,8 +76,13 @@ def parse_time(value) -> dt.datetime | None:
 # The checks
 ###############################################################################
 
-def check_approver(sender: str, owner: str, approvers: str | None,
-                   self_approval: str = "an extension cannot be approved by the owner of the VM") -> None:
+
+def check_approver(
+    sender: str,
+    owner: str,
+    approvers: str | None,
+    self_approval: str = "an extension cannot be approved by the owner of the VM",
+) -> None:
     """Refuse unless sender is in VM_APPROVERS and is not owner. Also used by vm_resize.py."""
     allowed = {a.strip().lower() for a in (approvers or "").split(",") if a.strip()}
     if not allowed:
@@ -90,26 +95,37 @@ def check_approver(sender: str, owner: str, approvers: str | None,
 
 def find_command(comments: list[dict], owner: str, approved_at: dt.datetime | None) -> tuple[dict, int]:
     """The owner's newest /extend comment and its number of days."""
-    mine = [c for c in comments
-            if ((c.get("user") or {}).get("login") or "").lower() == owner.lower()
-            and COMMAND_RE.search(c.get("body") or "")]
+    mine = [
+        c
+        for c in comments
+        if ((c.get("user") or {}).get("login") or "").lower() == owner.lower()
+        and COMMAND_RE.search(c.get("body") or "")
+    ]
     if approved_at is not None:
         mine = [c for c in mine if (parse_time(c.get("created_at")) or approved_at) <= approved_at]
     if not mine:
-        raise Refused(f"no `/extend <days>` comment by the owner @{owner} was found. "
-                      "The owner comments for example `/extend 30`, then a senior adds the label again")
+        raise Refused(
+            f"no `/extend <days>` comment by the owner @{owner} was found. "
+            "The owner comments for example `/extend 30`, then a senior adds the label again"
+        )
     comment = max(mine, key=lambda c: (c.get("created_at") or "", c.get("id") or 0))
     edited = parse_time(comment.get("updated_at"))
     if approved_at is not None and edited is not None and edited > approved_at:
-        raise Refused("the `/extend` comment was edited after the label was added. "
-                      "A senior must add the label again to approve the new text")
-    args = COMMAND_RE.search(comment["body"]).group(1)
+        raise Refused(
+            "the `/extend` comment was edited after the label was added. "
+            "A senior must add the label again to approve the new text"
+        )
+    command = COMMAND_RE.search(comment["body"])
+    assert command is not None  # find_command keeps only comments that match COMMAND_RE
+    args = command.group(1)
     match = DAYS_RE.fullmatch(args)
     if not match or not 1 <= int(match.group(1)) <= MAX_DAYS_FROM_TODAY:
         # Shown in a code span: no backticks, one line, short.
         shown = " ".join(("/extend " + args).split()).replace("`", "'")[:40]
-        raise Refused(f"`{shown}` is not valid. Use a whole number of days from 1 to "
-                      f"{MAX_DAYS_FROM_TODAY}, for example `/extend 30`")
+        raise Refused(
+            f"`{shown}` is not valid. Use a whole number of days from 1 to "
+            f"{MAX_DAYS_FROM_TODAY}, for example `/extend 30`"
+        )
     return comment, int(match.group(1))
 
 
@@ -119,14 +135,17 @@ def new_date(current: dt.date, days: int, today: dt.date) -> dt.date:
     if date <= today:
         raise Refused(f"{current} + {days} days is {date}, which is not after today ({today})")
     if date > latest:
-        raise Refused(f"{current} + {days} days is {date}, {(date - today).days} days from today. "
-                      f"At most {MAX_DAYS_FROM_TODAY} days from today are allowed (latest {latest})")
+        raise Refused(
+            f"{current} + {days} days is {date}, {(date - today).days} days from today. "
+            f"At most {MAX_DAYS_FROM_TODAY} days from today are allowed (latest {latest})"
+        )
     return date
 
 
 ###############################################################################
 # NetBox
 ###############################################################################
+
 
 class NetBox(nbx.NetBox):
     def vms_by_ticket(self, ticket: str) -> list[dict]:
@@ -138,20 +157,27 @@ class NetBox(nbx.NetBox):
             vms.extend(page.get("results", []))
             url = page.get("next")
         # Double check: never act on a VM the server filter should have excluded.
-        return [v for v in vms if (v.get("custom_fields") or {}).get("ticket") == ticket
-                and (v.get("custom_fields") or {}).get("managed_by") == "terraform"]
+        return [
+            v
+            for v in vms
+            if (v.get("custom_fields") or {}).get("ticket") == ticket
+            and (v.get("custom_fields") or {}).get("managed_by") == "terraform"
+        ]
 
     def set_expires_at(self, vm_id: int, date: dt.date) -> dict:
         # NetBox merges custom_fields on PATCH: the other fields are kept.
-        return self._request("PATCH", f"{self.base}{nbx.VM_PATH}{vm_id}/",
-                             {"custom_fields": {"expires_at": date.isoformat()}})
+        return self._request(
+            "PATCH", f"{self.base}{nbx.VM_PATH}{vm_id}/", {"custom_fields": {"expires_at": date.isoformat()}}
+        )
 
 
 def find_vm(nb: NetBox, ticket: str) -> dict:
     vms = nb.vms_by_ticket(ticket)
     if len(vms) != 1:
-        raise Refused(f"NetBox has {len(vms)} Terraform-managed VMs with ticket `{ticket}`, "
-                      "so it is not clear which one to extend. NOC must check NetBox")
+        raise Refused(
+            f"NetBox has {len(vms)} Terraform-managed VMs with ticket `{ticket}`, "
+            "so it is not clear which one to extend. NOC must check NetBox"
+        )
     return vms[0]
 
 
@@ -159,8 +185,8 @@ def find_vm(nb: NetBox, ticket: str) -> dict:
 # The run
 ###############################################################################
 
-def extend(event: dict, gh: Issues, nb: NetBox | None, approvers: str | None,
-           today: dt.date) -> tuple[int, str]:
+
+def extend(event: dict, gh: Issues, nb: NetBox | None, approvers: str | None, today: dt.date) -> tuple[int, str]:
     """Do the checks and the update. Returns (exit code, comment for the issue)."""
     issue = event["issue"]
     number = int(issue["number"])
@@ -174,11 +200,15 @@ def extend(event: dict, gh: Issues, nb: NetBox | None, approvers: str | None,
         comments = gh.comments(number)
         comment, days = find_command(comments, owner, parse_time(issue.get("updated_at")))
         if bot_comment_with(comments, done_marker(comment["id"])):
-            raise Refused("that `/extend` comment was already used for an extension. "
-                          "The owner posts a new `/extend <days>` comment first")
+            raise Refused(
+                "that `/extend` comment was already used for an extension. "
+                "The owner posts a new `/extend <days>` comment first"
+            )
         if nb is None:
-            raise Refused("the repository secrets NETBOX_URL and NETBOX_WRITE_TOKEN are not both set, "
-                          "so NetBox cannot be changed yet")
+            raise Refused(
+                "the repository secrets NETBOX_URL and NETBOX_WRITE_TOKEN are not both set, "
+                "so NetBox cannot be changed yet"
+            )
         ticket = f"GH-{number}"
         vm = find_vm(nb, ticket)
         current = nbx.parse_date((vm.get("custom_fields") or {}).get("expires_at"))
@@ -190,24 +220,29 @@ def extend(event: dict, gh: Issues, nb: NetBox | None, approvers: str | None,
         return EXIT_REFUSED, (f"The extension was **refused**: {e}. Nothing was changed.")
     except nbx.NetBoxError as e:
         print(f"error: {e}", file=sys.stderr)
-        return EXIT_ERROR, ("The extension **failed**: NetBox could not be read or changed. "
-                            "Nothing was changed. When NetBox works again, a senior adds the label again.")
-    return EXIT_OK, "\n".join([
-        done_marker(comment["id"]),
-        f"Extended {cell(vm.get('name'))}: `expires_at` is now **{date}** "
-        f"(was {current}, +{days} days), approved by @{sender}.",
-        "",
-        "Only NetBox was changed. The Proxmox tag still shows the old date, and the VM's "
-        "`terraform.tfvars` still has the old `ttl_days`: do not run `terraform apply` with "
-        "the old file (see docs/RUNBOOK.md, section 8).",
-    ]) + "\n"
+        return EXIT_ERROR, (
+            "The extension **failed**: NetBox could not be read or changed. "
+            "Nothing was changed. When NetBox works again, a senior adds the label again."
+        )
+    return EXIT_OK, "\n".join(
+        [
+            done_marker(comment["id"]),
+            f"Extended {cell(vm.get('name'))}: `expires_at` is now **{date}** "
+            f"(was {current}, +{days} days), approved by @{sender}.",
+            "",
+            "Only NetBox was changed. The Proxmox tag still shows the old date, and the VM's "
+            "`terraform.tfvars` still has the old `ttl_days`: do not run `terraform apply` with "
+            "the old file (see docs/RUNBOOK.md, section 8).",
+        ]
+    ) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("event", type=Path, help="the GitHub issues event ($GITHUB_EVENT_PATH)")
-    p.add_argument("--today", type=dt.date.fromisoformat, default=None,
-                   help="override today's date (YYYY-MM-DD), for testing")
+    p.add_argument(
+        "--today", type=dt.date.fromisoformat, default=None, help="override today's date (YYYY-MM-DD), for testing"
+    )
     args = p.parse_args(argv)
 
     token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
@@ -217,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         event = json.loads(args.event.read_text(encoding="utf-8"))
         number = int(event["issue"]["number"])
-        event["issue"]["user"]["login"], event["sender"]["login"]  # noqa: B018 - must exist
+        event["issue"]["user"]["login"], event["sender"]["login"]  # both must exist
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"error: {args.event}: not a GitHub issues event: {e}", file=sys.stderr)
         return EXIT_ERROR

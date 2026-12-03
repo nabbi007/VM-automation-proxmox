@@ -15,14 +15,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import vm_request as script  # noqa: E402
+import vm_request as script
 
 try:
     import yaml
+
+    HAVE_YAML = True
 except ImportError:  # pragma: no cover
-    yaml = None
+    HAVE_YAML = False
 
 REPO = Path(__file__).resolve().parents[2]
 TEMPLATE = REPO / ".github" / "ISSUE_TEMPLATE" / "vm-request.yml"
@@ -82,13 +85,12 @@ class GoodRequests(unittest.TestCase):
     def test_tfvars_has_no_secrets(self):
         clean, _ = check(GOOD)
         values = script.tfvars_values(clean, CONFIG, TODAY)
-        for secret in ("proxmox_api_token", "netbox_api_token", "proxmox_endpoint",
-                       "netbox_url", "ssh_public_keys"):
+        for secret in ("proxmox_api_token", "netbox_api_token", "proxmox_endpoint", "netbox_url", "ssh_public_keys"):
             self.assertNotIn(secret, values)
 
     def test_limits_are_inclusive(self):
         for request in (
-            with_(cpu=1, ram_gb=1, disk_gb=8, expires_at="2026-12-01"),     # lowest, 1 day
+            with_(cpu=1, ram_gb=1, disk_gb=8, expires_at="2026-12-01"),  # lowest, 1 day
             with_(cpu=16, ram_gb=64, disk_gb=500, expires_at="2027-02-28"),  # highest, 90 days
         ):
             with self.subTest(request=request):
@@ -124,14 +126,12 @@ class BadRequests(unittest.TestCase):
         self.assertNotIn(field, clean)
 
     def test_bad_names(self):
-        for name in ("prod-db", "kafka", "Dev-Kafka", "dev-", "dev-a_b", "dev-a b",
-                     "dev-" + "a" * 60, "", 123, None):
+        for name in ("prod-db", "kafka", "Dev-Kafka", "dev-", "dev-a_b", "dev-a b", "dev-" + "a" * 60, "", 123, None):
             with self.subTest(name=name):
                 self.assertRejected(with_(name=name), "name")
 
     def test_sizes_out_of_range(self):
-        cases = [("cpu", 0), ("cpu", 17), ("ram_gb", 0), ("ram_gb", 65),
-                 ("disk_gb", 7), ("disk_gb", 501), ("cpu", -1)]
+        cases = [("cpu", 0), ("cpu", 17), ("ram_gb", 0), ("ram_gb", 65), ("disk_gb", 7), ("disk_gb", 501), ("cpu", -1)]
         for field, value in cases:
             with self.subTest(field=field, value=value):
                 self.assertRejected(with_(**{field: value}), field, "must be from")
@@ -182,6 +182,7 @@ class BadRequests(unittest.TestCase):
         self.assertIn("unknown field(s): rma_gb", errors)
 
     def test_not_a_mapping(self):
+        raw: object
         for raw in (None, [], "name: x"):
             with self.subTest(raw=raw):
                 self.assertEqual(check(raw)[1], ["the request must be a mapping of field: value"])
@@ -235,8 +236,7 @@ class CommandLine(unittest.TestCase):
 
     def test_good_json_writes_tfvars(self):
         out = self.tmp / "terraform.tfvars"
-        code, _, err = self.run_main("check", self.write("r.json", GOOD), "-o", out,
-                                     "--today", TODAY)
+        code, _, err = self.run_main("check", self.write("r.json", GOOD), "-o", out, "--today", TODAY)
         self.assertEqual(code, script.EXIT_OK, err)
         text = out.read_text()
         self.assertRegex(text, r'(?m)^vm_name\s+= "dev-kafka-test"$')
@@ -248,8 +248,7 @@ class CommandLine(unittest.TestCase):
 
     def test_bad_request_writes_nothing(self):
         out = self.tmp / "terraform.tfvars"
-        code, _, err = self.run_main("check", self.write("r.json", with_(cpu=64, vlan=1)),
-                                     "-o", out, "--today", TODAY)
+        code, _, err = self.run_main("check", self.write("r.json", with_(cpu=64, vlan=1)), "-o", out, "--today", TODAY)
         self.assertEqual(code, script.EXIT_INVALID)
         self.assertFalse(out.exists())
         self.assertIn("cpu: 64 must be from 1 to 16", err)
@@ -262,12 +261,74 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, script.EXIT_USAGE)
         self.assertIn("not valid JSON", err)
 
+    def test_request_file_that_cannot_be_read_is_usage_error(self):
+        not_utf8 = self.tmp / "latin1.json"
+        not_utf8.write_bytes(b'{"name": "caf\xe9"}')
+        not_utf8_yaml = self.tmp / "latin1.yaml"
+        not_utf8_yaml.write_bytes(b"name: caf\xe9\n")
+        out = self.tmp / "terraform.tfvars"
+        for path in (self.tmp / "missing.json", self.tmp / "missing.yaml", not_utf8, not_utf8_yaml):
+            for command in (("check", path, "-o", out), ("state-key", path)):
+                with self.subTest(path=path.name, command=command[0]):
+                    code, stdout, err = self.run_main(*command)
+                    self.assertEqual((code, stdout), (script.EXIT_USAGE, ""))
+                    self.assertTrue(err.startswith(f"error: {path}: "), err)
+        self.assertFalse(out.exists())
+
+    @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
+    def test_invalid_yaml_is_usage_error(self):
+        code, _, err = self.run_main("check", self.write("r.yaml", "name: [unclosed\ncpu: 2\n"))
+        self.assertEqual(code, script.EXIT_USAGE)
+        self.assertIn("r.yaml: not valid YAML", err)
+
+    def test_yaml_without_pyyaml_says_how_to_install_it(self):
+        path = self.write("r.yaml", "name: dev-a\n")
+        with mock.patch.dict(sys.modules, {"yaml": None}):  # "import yaml" then fails, as when it is not installed
+            code, _, err = self.run_main("check", path)
+        self.assertEqual(code, script.EXIT_USAGE)
+        self.assertIn("YAML input needs PyYAML: pip install -r scripts/requirements.txt", err)
+
+    def test_bad_config_file_is_usage_error(self):
+        good_vlan = {"netbox_prefix": "10.99.99.0/24"}
+        cases = {
+            "{not json": "config",
+            json.dumps({"placement": {}}): "'vlans'",
+            json.dumps({"vlans": {"5000": good_vlan}}): "bad VLAN entry 5000",
+            json.dumps({"vlans": {"0": good_vlan}}): "bad VLAN entry 0",
+            json.dumps({"vlans": {"test": good_vlan}}): "invalid literal",
+            json.dumps({"vlans": {"99": {"netbox_prefix": 99}}}): "bad VLAN entry 99",
+            json.dumps({"vlans": {"99": "10.99.99.0/24"}}): "config",
+            json.dumps({"vlans": {"99": good_vlan}, "placement": ["pve01"]}): "placement must be an object",
+            json.dumps(["vlans"]): "config",
+        }
+        request = self.write("r.json", GOOD)
+        out = self.tmp / "terraform.tfvars"
+        for number, (text, expected) in enumerate(cases.items()):
+            with self.subTest(config=text):
+                config = self.write(f"config-{number}.txt", text)
+                code, _, err = self.run_main("check", request, "--config", config, "-o", out, "--today", TODAY)
+                self.assertEqual(code, script.EXIT_USAGE)
+                self.assertTrue(err.startswith(f"error: config {config}: "), err)
+                self.assertIn(expected, err)
+        code, _, err = self.run_main("check", request, "--config", self.tmp / "missing.json", "-o", out)
+        self.assertEqual(code, script.EXIT_USAGE)
+        self.assertIn("No such file", err)
+        # A broken config never gives a tfvars file.
+        self.assertFalse(out.exists())
+
+    def test_expiry_with_a_time_of_day_is_refused(self):
+        # YAML reads "2026-12-30 10:00:00" as a date with a time. Only whole days are allowed.
+        errors = check(with_(expires_at=dt.datetime(2026, 12, 30, 10, 0)))[1]
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("expires_at: "), errors)
+        self.assertIn("YYYY-MM-DD", errors[0])
+
     def test_unknown_extension(self):
         code, _, err = self.run_main("check", self.write("r.txt", "x"))
         self.assertEqual(code, script.EXIT_USAGE)
         self.assertIn(".json, .yaml or .yml", err)
 
-    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
     def test_good_yaml_with_unquoted_date(self):
         # YAML turns an unquoted date into a date object; that must work too.
         text = "\n".join(f"{k}: {v}" for k, v in GOOD.items())
@@ -275,16 +336,18 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, script.EXIT_OK, err)
         self.assertRegex(out, r"(?m)^ttl_days\s+= 30$")
 
-    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
     def test_bad_yaml_values(self):
-        text = "name: prod-db\ncpu: 2\nram_gb: 128\ndisk_gb: 40\nvlan: 99\nowner: x@y.org\n" \
-               "reason: test\nexpires_at: 2027-06-01\nticket: GH-1\n"
+        text = (
+            "name: prod-db\ncpu: 2\nram_gb: 128\ndisk_gb: 40\nvlan: 99\nowner: x@y.org\n"
+            "reason: test\nexpires_at: 2027-06-01\nticket: GH-1\n"
+        )
         code, _, err = self.run_main("check", self.write("r.yml", text), "--today", TODAY)
         self.assertEqual(code, script.EXIT_INVALID)
         for field in ("name:", "ram_gb:", "expires_at:"):
             self.assertIn(field, err)
 
-    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
     def test_examples_are_valid(self):
         for path in sorted(EXAMPLES.glob("vm-request.example.*")):
             with self.subTest(path=path.name):
@@ -310,8 +373,7 @@ class StateKey(unittest.TestCase):
         return path
 
     def test_key_is_built_from_the_name(self):
-        self.assertEqual(script.state_key("dev-kafka-test"),
-                         "vm-requests/dev-kafka-test/terraform.tfstate")
+        self.assertEqual(script.state_key("dev-kafka-test"), "vm-requests/dev-kafka-test/terraform.tfstate")
 
     def test_two_requests_never_share_a_key(self):
         names = ["dev-a", "dev-a-b", "dev-ab", "test-a", "dev-a1", "dev-a-1", "test-dev-a"]
@@ -329,18 +391,31 @@ class StateKey(unittest.TestCase):
         self.assertEqual(script.state_key(GOOD["name"]), script.state_key(later["name"]))
 
     def test_names_that_could_escape_the_prefix_are_rejected(self):
-        for name in ("../other", "dev-a/../dev-b", "dev-a/x", "dev-a\nx", "prod-db", "Dev-A",
-                     "dev-", "", "dev-a.tfstate", " dev-a", "dev-" + "a" * 60, None, 5, ["dev-a"]):
+        for name in (
+            "../other",
+            "dev-a/../dev-b",
+            "dev-a/x",
+            "dev-a\nx",
+            "prod-db",
+            "Dev-A",
+            "dev-",
+            "",
+            "dev-a.tfstate",
+            " dev-a",
+            "dev-" + "a" * 60,
+            None,
+            5,
+            ["dev-a"],
+        ):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     script.state_key(name)
 
     def test_cli_from_json_request(self):
         code, out, err = self.run_main("state-key", self.write("r.json", json.dumps(GOOD)))
-        self.assertEqual((code, out, err), (script.EXIT_OK,
-                                            "vm-requests/dev-kafka-test/terraform.tfstate\n", ""))
+        self.assertEqual((code, out, err), (script.EXIT_OK, "vm-requests/dev-kafka-test/terraform.tfstate\n", ""))
 
-    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
     def test_cli_from_yaml_request(self):
         code, out, _ = self.run_main("state-key", EXAMPLES / "vm-request.example.yaml")
         self.assertEqual((code, out), (script.EXIT_OK, "vm-requests/dev-kafka-test/terraform.tfstate\n"))
@@ -356,9 +431,12 @@ class StateKey(unittest.TestCase):
         self.assertEqual((code, out), (script.EXIT_OK, "vm-requests/dev-kafka-test/terraform.tfstate\n"))
 
     def test_cli_bad_name_prints_no_key(self):
-        for args in (("--name", "../../etc"), ("--name", "prod-db"),
-                     (self.write("bad.json", json.dumps(with_(name="dev-a/../dev-b"))),),
-                     (self.write("none.json", json.dumps(with_(name=...))),)):
+        for args in (
+            ("--name", "../../etc"),
+            ("--name", "prod-db"),
+            (self.write("bad.json", json.dumps(with_(name="dev-a/../dev-b"))),),
+            (self.write("none.json", json.dumps(with_(name=...))),),
+        ):
             with self.subTest(args=args):
                 code, out, err = self.run_main("state-key", *args)
                 self.assertEqual((code, out), (script.EXIT_INVALID, ""))
@@ -375,16 +453,18 @@ class StateKey(unittest.TestCase):
                     script.main(["state-key", *map(str, args)])
 
     def test_check_reports_the_state_key(self):
-        code, _, err = self.run_main("check", self.write("r.json", json.dumps(GOOD)),
-                                     "--today", TODAY)
+        code, _, err = self.run_main("check", self.write("r.json", json.dumps(GOOD)), "--today", TODAY)
         self.assertEqual(code, script.EXIT_OK)
         self.assertIn("State key: vm-requests/dev-kafka-test/terraform.tfstate", err)
 
     def test_backend_example_has_no_key_and_no_secrets(self):
         """The example must not fix a key (each VM passes its own) or hold credentials."""
         text = (REPO / "terraform" / "backend.hcl.example").read_text()
-        settings = [line.split("=")[0].strip() for line in text.splitlines()
-                    if "=" in line and not line.lstrip().startswith("#")]
+        settings = [
+            line.split("=")[0].strip()
+            for line in text.splitlines()
+            if "=" in line and not line.lstrip().startswith("#")
+        ]
         self.assertIn("bucket", settings)
         for forbidden in ("key", "access_key", "secret_key", "token"):
             self.assertNotIn(forbidden, settings)
@@ -424,15 +504,30 @@ Kafka upgrade test.
 2026-12-30"""
 
 
+def vlan_number(option: str) -> int:
+    """The VLAN number an issue form option starts with."""
+    match = re.match(r"[0-9]+", option)
+    if not match:
+        raise AssertionError(f"option {option!r} does not start with a VLAN number")
+    return int(match.group())
+
+
 class IssueForm(unittest.TestCase):
     def test_parse_issue_body(self):
         request = script.parse_issue_body(ISSUE_BODY)
-        self.assertEqual(request, {
-            "name": "dev-kafka-test", "cpu": "2", "ram_gb": "4", "disk_gb": "40",
-            "vlan": "99", "owner": "dev@wacren.org",
-            "reason": "Kafka upgrade test.\n### Not a field: stays in the reason",
-            "expires_at": "2026-12-30",
-        })
+        self.assertEqual(
+            request,
+            {
+                "name": "dev-kafka-test",
+                "cpu": "2",
+                "ram_gb": "4",
+                "disk_gb": "40",
+                "vlan": "99",
+                "owner": "dev@wacren.org",
+                "reason": "Kafka upgrade test.\n### Not a field: stays in the reason",
+                "expires_at": "2026-12-30",
+            },
+        )
         clean, errors = check(request, ticket="GH-5")
         self.assertEqual(errors, [])
         self.assertEqual(clean["cpu"], 2)
@@ -454,8 +549,7 @@ class IssueForm(unittest.TestCase):
         self.assertEqual(request["name"], "dev-kafka-test")
 
     def test_from_issue_event_sets_ticket(self):
-        event = {"action": "labeled", "label": {"name": "approved"},
-                 "issue": {"number": 42, "body": ISSUE_BODY}}
+        event = {"action": "labeled", "label": {"name": "approved"}, "issue": {"number": 42, "body": ISSUE_BODY}}
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "event.json"
@@ -470,7 +564,35 @@ class IssueForm(unittest.TestCase):
         with self.assertRaises(script.UsageError):
             script.request_from_event({"pull_request": {}})
 
-    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    def test_event_file_that_is_not_an_issues_event(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / "request.json"
+        cases = {
+            "missing": None,
+            "not-json": b"{not json",
+            "not-utf8": b'{"issue": {"number": 42, "body": "caf\xe9"}}',
+            "a-list": b"[1, 2]",
+            "a-string": b'"labeled"',
+            "no-issue": b'{"action": "labeled"}',
+            "no-number": json.dumps({"issue": {"body": ISSUE_BODY}}).encode(),
+            "bad-number": json.dumps({"issue": {"number": "x", "body": ISSUE_BODY}}).encode(),
+        }
+        for name, content in cases.items():
+            with self.subTest(event=name):
+                path = Path(tmp.name) / f"{name}.json"
+                if content is not None:
+                    path.write_bytes(content)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = script.main(["from-issue", str(path), "-o", str(out)])
+                # A usage error with one line of text, never a traceback: the workflow posts this text on the issue.
+                self.assertEqual(code, script.EXIT_USAGE)
+                self.assertTrue(err.getvalue().startswith("error: "), err.getvalue())
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertFalse(out.exists())
+
+    @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
     def test_template_matches_script(self):
         """The form's labels, VLAN options and required flags match the script and config."""
         form = yaml.safe_load(TEMPLATE.read_text())
@@ -482,10 +604,10 @@ class IssueForm(unittest.TestCase):
         self.assertTrue(all(f["validations"]["required"] for f in fields))
 
         vlan_field = next(f for f in fields if f["id"] == "vlan")
-        option_ids = {int(re.match(r"[0-9]+", o).group()) for o in vlan_field["attributes"]["options"]}
+        option_ids = {vlan_number(o) for o in vlan_field["attributes"]["options"]}
         self.assertEqual(option_ids, set(CONFIG["vlans"]))
         for option in vlan_field["attributes"]["options"]:
-            vlan = int(re.match(r"[0-9]+", option).group())
+            vlan = vlan_number(option)
             self.assertIn(CONFIG["vlans"][vlan]["netbox_prefix"], option)
 
 

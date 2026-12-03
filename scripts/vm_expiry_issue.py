@@ -66,6 +66,7 @@ class ReportKind:
 
     Also used by drift_check.py, which keeps its own report issue the same way.
     """
+
     label: str
     marker: str
     color: str
@@ -90,11 +91,12 @@ class GitHubError(Exception):
 # Report
 ###############################################################################
 
+
 def load_report(path: Path) -> dict:
     """Read and check the report. A malformed report is an error, never "no VMs"."""
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ReportError(f"{path}: {e}") from e
     if not isinstance(report, dict) or not isinstance(report.get("expired"), list):
         raise ReportError(f"{path}: not a netbox_expired_vms.py --json report")
@@ -111,6 +113,7 @@ def load_report(path: Path) -> dict:
 ###############################################################################
 # Issue text
 ###############################################################################
+
 
 def cell(value) -> str:
     """One table cell, safe to show.
@@ -162,13 +165,16 @@ def render_body(report: dict, run_url: str | None = None) -> str:
 
 
 def render_close_comment(report: dict) -> str:
-    return (f"No VMs are past their expiry date as of **{report['today']}**. "
-            "Closing this report. A new one opens when a VM expires.")
+    return (
+        f"No VMs are past their expiry date as of **{report['today']}**. "
+        "Closing this report. A new one opens when a VM expires."
+    )
 
 
 ###############################################################################
 # GitHub
 ###############################################################################
+
 
 class GitHub:
     def __init__(self, api_url: str, repo: str, token: str, timeout: float = 30.0):
@@ -202,13 +208,17 @@ class GitHub:
         except GitHubError as e:
             if "HTTP 404" not in str(e):
                 raise
-            self._request("POST", f"{self.base}/labels",
-                          {"name": kind.label, "color": kind.color, "description": kind.description})
+            self._request(
+                "POST",
+                f"{self.base}/labels",
+                {"name": kind.label, "color": kind.color, "description": kind.description},
+            )
 
     def open_reports(self, kind: ReportKind = EXPIRY) -> list[dict]:
         """Open report issues, oldest first. Pull requests and other issues are skipped."""
-        query = urllib.parse.urlencode({"labels": kind.label, "state": "open", "per_page": 100,
-                                        "sort": "created", "direction": "asc"})
+        query = urllib.parse.urlencode(
+            {"labels": kind.label, "state": "open", "per_page": 100, "sort": "created", "direction": "asc"}
+        )
         url: str | None = f"{self.base}/issues?{query}"
         found = []
         while url:
@@ -221,8 +231,7 @@ class GitHub:
         return sorted(found, key=lambda i: i["number"])
 
     def create_issue(self, title: str, body: str, kind: ReportKind = EXPIRY) -> dict:
-        issue, _ = self._request("POST", f"{self.base}/issues",
-                                 {"title": title, "body": body, "labels": [kind.label]})
+        issue, _ = self._request("POST", f"{self.base}/issues", {"title": title, "body": body, "labels": [kind.label]})
         return issue
 
     def update_issue(self, number: int, **fields) -> dict:
@@ -237,8 +246,16 @@ class GitHub:
 # Sync
 ###############################################################################
 
-def sync_issue(gh: GitHub, kind: ReportKind, title: str, body: str | None, close_comment: str,
-               nothing: str, issues: list[dict] | None = None) -> list[str]:
+
+def sync_issue(
+    gh: GitHub,
+    kind: ReportKind,
+    title: str,
+    body: str | None,
+    close_comment: str,
+    nothing: str,
+    issues: list[dict] | None = None,
+) -> list[str]:
     """Keep exactly one open issue of this kind. Returns what was done.
 
     body None means "nothing to report": every open report is commented on and
@@ -290,9 +307,19 @@ def issue_url(gh: GitHub, issue: dict) -> str | None:
     return f"{server}/{gh.base.split('/repos/', 1)[1]}/issues/{issue['number']}"
 
 
-def sync_and_alert(gh: GitHub, kind: ReportKind, *, title: str, body: str | None, close_comment: str,
-                   nothing: str, items: list[tuple[str, str]], what: str, today: str,
-                   slack_url: str | None) -> list[str]:
+def sync_and_alert(
+    gh: GitHub,
+    kind: ReportKind,
+    *,
+    title: str,
+    body: str | None,
+    close_comment: str,
+    nothing: str,
+    items: list[tuple[str, str]],
+    what: str,
+    today: str,
+    slack_url: str | None,
+) -> list[str]:
     """sync_issue, then a Slack alert if the list of problems changed since the last alert.
 
     items: (id, line) for each problem; empty means "nothing to report" (body is None).
@@ -308,8 +335,10 @@ def sync_and_alert(gh: GitHub, kind: ReportKind, *, title: str, body: str | None
         error = None
         if slack_url and issues and alerted:
             try:
-                slack_alert.post(slack_url, slack_alert.all_clear_message(
-                    what, today, issue_url(gh, issues[0]), f"#{issues[0]['number']}"))
+                slack_alert.post(
+                    slack_url,
+                    slack_alert.all_clear_message(what, today, issue_url(gh, issues[0]), f"#{issues[0]['number']}"),
+                )
                 actions.append("Slack: all clear sent")
             except slack_alert.SlackError as e:
                 error = e
@@ -320,19 +349,23 @@ def sync_and_alert(gh: GitHub, kind: ReportKind, *, title: str, body: str | None
 
     ids = sorted({i for i, _ in items})
     # Keep the last alerted list in the body until Slack has taken the new one.
-    actions = sync_issue(gh, kind, title, slack_alert.with_alerted(body, alerted if issues else None),
-                         close_comment, nothing, issues)
+    actions = sync_issue(
+        gh, kind, title, slack_alert.with_alerted(body, alerted if issues else None), close_comment, nothing, issues
+    )
     if not slack_url or (alerted is not None and set(alerted) == set(ids)):
         return actions
 
     keep = gh.open_reports(kind)[0]
     first = alerted is None or not alerted
-    new = [line for i, line in items if first or i not in alerted]
-    resolved = 0 if first else len(set(alerted) - set(ids))
+    before = set(alerted or [])
+    new = [line for i, line in items if first or i not in before]
+    resolved = 0 if first else len(before - set(ids))
     lines = [line for _, line in items]
     try:
-        slack_alert.post(slack_url, slack_alert.change_message(
-            what, lines, new, resolved, first, issue_url(gh, keep), f"#{keep['number']}"))
+        slack_alert.post(
+            slack_url,
+            slack_alert.change_message(what, lines, new, resolved, first, issue_url(gh, keep), f"#{keep['number']}"),
+        )
     except slack_alert.SlackError as e:
         raise SlackFailed(e, actions) from None
     gh.update_issue(keep["number"], body=slack_alert.with_alerted(body, ids))
@@ -342,24 +375,33 @@ def sync_and_alert(gh: GitHub, kind: ReportKind, *, title: str, body: str | None
 def expired_items(report: dict) -> list[tuple[str, str]]:
     """One (id, line) per expired VM. days_overdue is left out: it changes every day."""
     rows = sorted(report["expired"], key=lambda r: (str(r["expires_at"]), str(r["name"])))
-    return [(slack_alert.item_id(f"{r['name']}|{r['expires_at']}"),
-             f"{r['name']} expired on {r['expires_at']}") for r in rows]
+    return [
+        (slack_alert.item_id(f"{r['name']}|{r['expires_at']}"), f"{r['name']} expired on {r['expires_at']}")
+        for r in rows
+    ]
 
 
 def sync(gh: GitHub, report: dict, run_url: str | None = None, slack_url: str | None = None) -> list[str]:
     """Bring the expiry report issue in line with the report. Returns what was done."""
     has = bool(report["expired"])
-    return sync_and_alert(gh, EXPIRY, title=render_title(report) if has else "",
-                          body=render_body(report, run_url) if has else None,
-                          close_comment=render_close_comment(report),
-                          nothing="no expired VMs and no open report: nothing to do",
-                          items=expired_items(report), what="Expired VMs", today=report["today"],
-                          slack_url=slack_url)
+    return sync_and_alert(
+        gh,
+        EXPIRY,
+        title=render_title(report) if has else "",
+        body=render_body(report, run_url) if has else None,
+        close_comment=render_close_comment(report),
+        nothing="no expired VMs and no open report: nothing to do",
+        items=expired_items(report),
+        what="Expired VMs",
+        today=report["today"],
+        slack_url=slack_url,
+    )
 
 
 ###############################################################################
 # CLI
 ###############################################################################
+
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])

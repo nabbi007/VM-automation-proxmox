@@ -77,8 +77,9 @@ def link(url: str | None, label: str) -> str:
     return f"<{url}|{escape(label)}>"
 
 
-def change_message(what: str, lines: list[str], new: list[str], resolved: int, first: bool,
-                   issue_url: str | None, issue_label: str) -> str:
+def change_message(
+    what: str, lines: list[str], new: list[str], resolved: int, first: bool, issue_url: str | None, issue_label: str
+) -> str:
     n = len(lines)
     head = f":warning: *{escape(what)}*: {n} problem{'s' if n != 1 else ''}"
     if not first:
@@ -93,8 +94,10 @@ def change_message(what: str, lines: list[str], new: list[str], resolved: int, f
 
 
 def all_clear_message(what: str, today: str, issue_url: str | None, issue_label: str) -> str:
-    return (f":white_check_mark: *{escape(what)}*: all clear as of {escape(today)}. "
-            f"No problems are left. {link(issue_url, issue_label)}")
+    return (
+        f":white_check_mark: *{escape(what)}*: all clear as of {escape(today)}. "
+        f"No problems are left. {link(issue_url, issue_label)}"
+    )
 
 
 def post(url: str, text: str, timeout: float = 15.0) -> None:
@@ -102,8 +105,7 @@ def post(url: str, text: str, timeout: float = 15.0) -> None:
     if not re.fullmatch(r"https?://\S+", url or ""):
         raise SlackError("the Slack webhook URL is not an http(s) URL")
     data = json.dumps({"text": text}).encode()
-    req = urllib.request.Request(url, data=data, method="POST",
-                                 headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp.read(1000)

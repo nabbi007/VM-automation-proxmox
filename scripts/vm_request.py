@@ -99,8 +99,12 @@ class UsageError(Exception):
 # Loading
 ###############################################################################
 
+
 def load_request(path: Path) -> object:
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise UsageError(f"{path}: {e}") from e
     if path.suffix.lower() == ".json":
         try:
             return json.loads(text)
@@ -137,6 +141,7 @@ def load_config(path: Path) -> dict:
 # Checking
 ###############################################################################
 
+
 def _whole_number(value) -> int | None:
     """An int, or a string of digits. Not a bool, not a float."""
     if isinstance(value, bool):
@@ -166,8 +171,7 @@ def _has_control_chars(s: str) -> bool:
     return any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
-def check_request(raw: object, config: dict, today: dt.date,
-                  ticket: str | None = None) -> tuple[dict, list[str]]:
+def check_request(raw: object, config: dict, today: dt.date, ticket: str | None = None) -> tuple[dict, list[str]]:
     """Return (clean values, errors). The values are only usable if errors is empty."""
     if not isinstance(raw, dict):
         return {}, ["the request must be a mapping of field: value"]
@@ -269,6 +273,7 @@ def check_request(raw: object, config: dict, today: dt.date,
 # Terraform state key
 ###############################################################################
 
+
 def state_key(name: object) -> str:
     """The state key for a VM: vm-requests/<name>/terraform.tfstate.
 
@@ -287,6 +292,7 @@ def state_key(name: object) -> str:
 ###############################################################################
 # Writing terraform.tfvars
 ###############################################################################
+
 
 def hcl_value(value) -> str:
     """Encode a value as an HCL literal.
@@ -345,6 +351,7 @@ def render_tfvars(values: dict, source: str, generator: str = "scripts/vm_reques
 # GitHub issue form -> request
 ###############################################################################
 
+
 def parse_issue_body(body: str, fields: dict[str, str] | None = None) -> dict:
     """Parse the markdown GitHub renders from an issue form.
 
@@ -380,12 +387,16 @@ def parse_issue_body(body: str, fields: dict[str, str] | None = None) -> dict:
     return request
 
 
-def request_from_event(event: dict) -> dict:
-    issue = event.get("issue")
+def request_from_event(event: object) -> dict:
+    issue = event.get("issue") if isinstance(event, dict) else None
     if not isinstance(issue, dict):
         raise UsageError("event has no issue; is this an 'issues' event?")
+    try:
+        number = int(issue["number"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise UsageError("the issue in the event has no number") from e
     request = parse_issue_body(issue.get("body") or "")
-    request["ticket"] = f"GH-{int(issue['number'])}"
+    request["ticket"] = f"GH-{number}"
     return request
 
 
@@ -393,28 +404,29 @@ def request_from_event(event: dict) -> dict:
 # CLI
 ###############################################################################
 
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
 
     c = sub.add_parser("check", help="check a request file and write terraform.tfvars")
     c.add_argument("request", type=Path, help="request file (.json, .yaml or .yml)")
-    c.add_argument("-o", "--output", type=Path, default=None,
-                   help="where to write the tfvars (default: print to stdout)")
+    c.add_argument(
+        "-o", "--output", type=Path, default=None, help="where to write the tfvars (default: print to stdout)"
+    )
     c.add_argument("--ticket", default=None, help="ticket reference; overrides the request's")
     c.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    c.add_argument("--today", type=dt.date.fromisoformat, default=None,
-                   help="override today's date (YYYY-MM-DD), for testing")
+    c.add_argument(
+        "--today", type=dt.date.fromisoformat, default=None, help="override today's date (YYYY-MM-DD), for testing"
+    )
 
     i = sub.add_parser("from-issue", help="turn a GitHub issues event into a request JSON file")
     i.add_argument("event", type=Path, help="event JSON, e.g. $GITHUB_EVENT_PATH")
-    i.add_argument("-o", "--output", type=Path, default=None,
-                   help="where to write the request JSON (default: stdout)")
+    i.add_argument("-o", "--output", type=Path, default=None, help="where to write the request JSON (default: stdout)")
 
     k = sub.add_parser("state-key", help="print the Terraform state key for a request")
     source = k.add_mutually_exclusive_group(required=True)
-    source.add_argument("request", type=Path, nargs="?", default=None,
-                        help="request file (.json, .yaml or .yml)")
+    source.add_argument("request", type=Path, nargs="?", default=None, help="request file (.json, .yaml or .yml)")
     source.add_argument("--name", default=None, help="VM name, instead of a request file")
     return p.parse_args(argv)
 
@@ -438,9 +450,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         return EXIT_INVALID
     text = render_tfvars(tfvars_values(clean, config, today), args.request.name)
     _write(args.output, text)
-    print(f"Request {args.request} is valid: {clean['name']}, {clean['cpu']} CPU, "
-          f"{clean['ram_gb']} GiB RAM, {clean['disk_gb']} GiB disk, VLAN {clean['vlan']}, "
-          f"expires {clean['expires_at']}.", file=sys.stderr)
+    print(
+        f"Request {args.request} is valid: {clean['name']}, {clean['cpu']} CPU, "
+        f"{clean['ram_gb']} GiB RAM, {clean['disk_gb']} GiB disk, VLAN {clean['vlan']}, "
+        f"expires {clean['expires_at']}.",
+        file=sys.stderr,
+    )
     print(f"State key: {state_key(clean['name'])}", file=sys.stderr)
     return EXIT_OK
 
@@ -465,7 +480,7 @@ def cmd_state_key(args: argparse.Namespace) -> int:
 def cmd_from_issue(args: argparse.Namespace) -> int:
     try:
         event = json.loads(args.event.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise UsageError(f"{args.event}: {e}") from e
     request = request_from_event(event)
     _write(args.output, json.dumps(request, indent=2, ensure_ascii=False) + "\n")

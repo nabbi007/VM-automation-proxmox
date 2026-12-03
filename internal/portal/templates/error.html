@@ -1,0 +1,10 @@
+{{define "title"}}{{or .What "Error"}} - VM portal{{end}}
+{{define "content"}}
+{{if .What}}
+<p class="error" id="error">{{.What}} could not be read or written: {{.Message}}</p>
+<p>Nothing was changed. Check {{.What}}, then <a href="/">open the portal again</a>.</p>
+{{else}}
+<p class="error" id="error">{{.Message}}</p>
+<p><a href="/">All VMs</a></p>
+{{end}}
+{{end}}

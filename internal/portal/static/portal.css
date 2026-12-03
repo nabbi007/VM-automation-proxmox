@@ -1,0 +1,33 @@
+/* The VM portal. No JavaScript, no external files. */
+body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1b1b1b; background: #fff; }
+header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid #ccc; margin-bottom: 1rem; }
+header h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+header h1 a { color: inherit; text-decoration: none; }
+header p { margin: 0 0 .5rem; color: #555; }
+a { color: #0b5cad; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #c8c8c8; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+th { background: #f0f0f0; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Row colours. The "Days left" text says the same, for people who cannot tell the colours apart. */
+tr.row-ok { background: #dff0d8; }
+tr.row-soon { background: #fcf3cf; }
+tr.row-expired { background: #f8d7da; }
+tr.row-unknown { background: #e9e9e9; }
+.legend span { display: inline-block; padding: .1rem .5rem; margin-right: .4rem; border: 1px solid #c8c8c8; }
+.legend .row-ok { background: #dff0d8; }
+.legend .row-soon { background: #fcf3cf; }
+.legend .row-expired { background: #f8d7da; }
+.legend .row-unknown { background: #e9e9e9; }
+form.filter { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+form.inline { margin: 0; }
+button { cursor: pointer; }
+button.delete { background: #a4161a; color: #fff; border: 1px solid #7a0f12; padding: .2rem .6rem; }
+.notice, .warning, .error { padding: .6rem .8rem; margin: 1rem 0; border: 1px solid; }
+.notice { background: #e7f1fb; border-color: #9cc3e6; }
+.warning { background: #fcf3cf; border-color: #e0c66b; }
+.error { background: #f8d7da; border-color: #e09aa0; }
+dl.details { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1.2rem; }
+dl.details dt { font-weight: 600; }
+dl.details dd { margin: 0; }
+code { font-size: .95em; }

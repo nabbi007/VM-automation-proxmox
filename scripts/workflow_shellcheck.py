@@ -80,14 +80,22 @@ def run_steps(workflow: dict):
 def check(script: str, kind: str, shellcheck: str) -> tuple[int, str]:
     result = subprocess.run(
         [shellcheck, "--norc", "--shell", kind, "--exclude", EXCLUDE, "--format", "gcc", "-"],
-        input=script, capture_output=True, text=True, timeout=120)
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     return result.returncode, (result.stdout + result.stderr).strip()
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Run shellcheck on the run: steps of the GitHub workflows.")
-    parser.add_argument("directory", nargs="?", default=".github/workflows",
-                        help="directory with the workflow files (default: .github/workflows)")
+    parser.add_argument(
+        "directory",
+        nargs="?",
+        default=".github/workflows",
+        help="directory with the workflow files (default: .github/workflows)",
+    )
     args = parser.parse_args(argv)
 
     shellcheck = shutil.which("shellcheck")

@@ -1,0 +1,11 @@
+{{/* The "Request delete" button of one expired VM, or its open request. Needs: a row with its DeleteRequest. */}}
+{{if .DeleteRequest}}
+  <a href="{{.DeleteRequest.URL}}">Delete requested: #{{.DeleteRequest.Number}}</a>
+{{else if github_ready}}
+  <form class="inline" method="post" action="/vm/{{.ID}}/request-delete">
+    <input type="hidden" name="token" value="{{form_token}}">
+    <button class="delete" type="submit" title="Opens a GitHub issue that asks NOC to remove {{.Name}}. Nothing is deleted.">Request delete</button>
+  </form>
+{{else}}
+  <span title="GITHUB_TOKEN and GITHUB_REPOSITORY are not both set">Request delete is off</span>
+{{end}}

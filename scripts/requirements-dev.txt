@@ -1,0 +1,12 @@
+# Code quality tools for the Python in scripts/, used by "make check" and CI.
+# Not needed to run the scripts. Install with:
+#
+#   pip install -r scripts/requirements.txt -r scripts/requirements-dev.txt
+#
+# Settings: pyproject.toml. Dependabot updates these pins every week.
+ruff==0.17.6
+mypy==2.4.1
+types-PyYAML==6.0.12.20261122
+# Test coverage ("make coverage"). This version needs Python 3.11 or newer; on
+# Python 3.10 it is left out and "make coverage" is skipped. CI uses 3.12.
+coverage==7.18.0; python_version >= "3.11"

@@ -57,21 +57,21 @@ import urllib.parse
 from pathlib import Path
 
 import netbox_expired_vms as nbx
-from check_setup import Unreachable, http_get
 import slack_alert
+from check_setup import Unreachable, http_get
 from vm_expiry_issue import GitHub, GitHubError, ReportKind, SlackFailed, cell, sync_and_alert
 from vm_resize import whole
 
 TAG = "terraform"
-KIND = ReportKind("vm-drift", "<!-- drift-check-report -->", "fbca04",
-                  "Weekly report of differences between NetBox and Proxmox")
+KIND = ReportKind(
+    "vm-drift", "<!-- drift-check-report -->", "fbca04", "Weekly report of differences between NetBox and Proxmox"
+)
 DISK_KEYS = re.compile(r"^(scsi|virtio|sata|ide)[0-9]+$")
 FIELDS = ("cpu", "ram", "disk", "ip")
 # The order of the rows in the issue. "ip_prefix" is reported instead of "ip"
 # when only the prefix length differs.
 ROW_ORDER = (*FIELDS, "ip_prefix")
-FIELD_LABELS = {"cpu": "CPU", "ram": "RAM", "disk": "Disk size", "ip": "IP address",
-                "ip_prefix": "IP prefix length"}
+FIELD_LABELS = {"cpu": "CPU", "ram": "RAM", "disk": "Disk size", "ip": "IP address", "ip_prefix": "IP prefix length"}
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -90,6 +90,7 @@ class ReportError(Exception):
 # Proxmox (GET only)
 ###############################################################################
 
+
 class Proxmox:
     def __init__(self, endpoint: str, token: str, insecure: bool = False, timeout: float = 30.0):
         self.base = endpoint.rstrip("/")
@@ -102,8 +103,12 @@ class Proxmox:
     def get(self, path: str):
         # Only the path goes into error messages: the host is a secret in CI.
         try:
-            resp = http_get(f"{self.base}/api2/json{path}", {"Authorization": f"PVEAPIToken={self.token}"},
-                            self.timeout, insecure=self.insecure)
+            resp = http_get(
+                f"{self.base}/api2/json{path}",
+                {"Authorization": f"PVEAPIToken={self.token}"},
+                self.timeout,
+                insecure=self.insecure,
+            )
         except Unreachable as e:
             raise ProxmoxError(f"GET {path.split('?')[0]} -> {e}") from e
         data = resp.json()
@@ -135,6 +140,7 @@ def tags(value) -> set[str]:
 # The values on each side
 ###############################################################################
 
+
 def size_mib(text: str) -> float | None:
     """A Proxmox size such as 40G, 512M, 1T or 1048576 (bytes) in MiB."""
     match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?)\s*", str(text or ""), re.I)
@@ -146,9 +152,11 @@ def size_mib(text: str) -> float | None:
 
 def boot_disk(config: dict) -> str | None:
     """The config key of the boot disk, e.g. scsi0. CD-ROMs and the cloud-init drive don't count."""
+
     def is_disk(key):
         value = str(config.get(key) or "")
         return bool(DISK_KEYS.match(key)) and value and "media=cdrom" not in value and "cloudinit" not in value
+
     order = re.search(r"order=([^,]+)", str(config.get("boot") or ""))
     candidates = order.group(1).split(";") if order else []
     candidates += [str(config.get("bootdisk") or "")]
@@ -214,6 +222,7 @@ def show(field: str, value) -> str:
 # The comparison
 ###############################################################################
 
+
 def problem(vm: str, kind: str, message: str, **extra) -> dict:
     return {"vm": vm, "kind": kind, "message": f"{vm}: {message}", **extra}
 
@@ -230,28 +239,52 @@ def compare(netbox_vms: list[dict], proxmox_vms: list[dict], config_of) -> list[
         pve_by_name.setdefault(str(vm.get("name")), []).append(vm)
 
     found: list[dict] = []
-    for name in sorted(set(nb_by_name) | {n for n, vms in pve_by_name.items()
-                                          if any(TAG in tags(v.get("tags")) for v in vms)}):
+    for name in sorted(
+        set(nb_by_name) | {n for n, vms in pve_by_name.items() if any(TAG in tags(v.get("tags")) for v in vms)}
+    ):
         nb, pve = nb_by_name.get(name, []), pve_by_name.get(name, [])
         if len(nb) > 1:
-            ids = ", ".join(str(v.get("id")) for v in nb)
-            found.append(problem(name, "duplicate", f"{len(nb)} Terraform-managed VMs with this name in NetBox "
-                                                    f"(id {ids}), so they can't be compared"))
+            listed = ", ".join(str(v.get("id")) for v in nb)
+            found.append(
+                problem(
+                    name,
+                    "duplicate",
+                    f"{len(nb)} Terraform-managed VMs with this name in NetBox (id {listed}), "
+                    "so they can't be compared",
+                )
+            )
             continue
         if len(pve) > 1:
-            ids = ", ".join(f"{v.get('vmid')} on {v.get('node')}" for v in pve)
-            found.append(problem(name, "duplicate", f"{len(pve)} VMs with this name in Proxmox (vmid {ids}), "
-                                                    "so they can't be compared"))
+            listed = ", ".join(f"{v.get('vmid')} on {v.get('node')}" for v in pve)
+            found.append(
+                problem(
+                    name,
+                    "duplicate",
+                    f"{len(pve)} VMs with this name in Proxmox (vmid {listed}), so they can't be compared",
+                )
+            )
             continue
         if nb and not pve:
-            found.append(problem(name, "missing_in_proxmox",
-                                 f"in NetBox (id {nb[0].get('id')}) but not in Proxmox",
-                                 netbox_id=nb[0].get("id")))
+            found.append(
+                problem(
+                    name,
+                    "missing_in_proxmox",
+                    f"in NetBox (id {nb[0].get('id')}) but not in Proxmox",
+                    netbox_id=nb[0].get("id"),
+                )
+            )
             continue
         if pve and not nb:
-            found.append(problem(name, "missing_in_netbox",
-                                 f"in Proxmox (vmid {pve[0].get('vmid')} on {pve[0].get('node')}) with the "
-                                 f"{TAG} tag but not in NetBox", vmid=pve[0].get("vmid"), node=pve[0].get("node")))
+            found.append(
+                problem(
+                    name,
+                    "missing_in_netbox",
+                    f"in Proxmox (vmid {pve[0].get('vmid')} on {pve[0].get('node')}) with the "
+                    f"{TAG} tag but not in NetBox",
+                    vmid=pve[0].get("vmid"),
+                    node=pve[0].get("node"),
+                )
+            )
             continue
         nb_vm, pve_vm = nb[0], pve[0]
         ids = {"netbox_id": nb_vm.get("id"), "vmid": pve_vm.get("vmid"), "node": pve_vm.get("node")}
@@ -260,8 +293,14 @@ def compare(netbox_vms: list[dict], proxmox_vms: list[dict], config_of) -> list[
         # key from the config when the last tag is removed, and the cluster
         # list is a cache that can lag behind.
         if TAG not in tags(config.get("tags")):
-            found.append(problem(name, "tag", f"in Proxmox (vmid {pve_vm.get('vmid')}) without the {TAG} tag, "
-                                              "but managed by Terraform in NetBox", **ids))
+            found.append(
+                problem(
+                    name,
+                    "tag",
+                    f"in Proxmox (vmid {pve_vm.get('vmid')}) without the {TAG} tag, but managed by Terraform in NetBox",
+                    **ids,
+                )
+            )
         nb_values, pve_values = netbox_values(nb_vm), proxmox_values(config)
         for field in FIELDS:
             a, b = nb_values[field], pve_values[field]
@@ -269,19 +308,37 @@ def compare(netbox_vms: list[dict], proxmox_vms: list[dict], config_of) -> list[
                 continue
             if field == "ip" and prefix_only(a, b):
                 x, y = ipaddress.ip_interface(a), ipaddress.ip_interface(b)
-                found.append(problem(name, "differs", f"ip prefix length differs for {x.ip}: "
-                                                      f"NetBox /{x.network.prefixlen}, Proxmox /{y.network.prefixlen}",
-                                     field="ip_prefix", netbox=f"/{x.network.prefixlen}",
-                                     proxmox=f"/{y.network.prefixlen}", address=str(x.ip), **ids))
+                found.append(
+                    problem(
+                        name,
+                        "differs",
+                        f"ip prefix length differs for {x.ip}: "
+                        f"NetBox /{x.network.prefixlen}, Proxmox /{y.network.prefixlen}",
+                        field="ip_prefix",
+                        netbox=f"/{x.network.prefixlen}",
+                        proxmox=f"/{y.network.prefixlen}",
+                        address=str(x.ip),
+                        **ids,
+                    )
+                )
                 continue
             a, b = show(field, a), show(field, b)
-            found.append(problem(name, "differs", f"{field} differs: NetBox {a}, Proxmox {b}",
-                                 field=field, netbox=a, proxmox=b, **ids))
+            found.append(
+                problem(
+                    name,
+                    "differs",
+                    f"{field} differs: NetBox {a}, Proxmox {b}",
+                    field=field,
+                    netbox=a,
+                    proxmox=b,
+                    **ids,
+                )
+            )
     return found
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    env = {n: os.environ.get(n) for n in ("NETBOX_URL", "NETBOX_TOKEN", "PROXMOX_ENDPOINT", "PROXMOX_API_TOKEN")}
+    env = {n: os.environ.get(n, "") for n in ("NETBOX_URL", "NETBOX_TOKEN", "PROXMOX_ENDPOINT", "PROXMOX_API_TOKEN")}
     missing = [n for n, v in env.items() if not v]
     if missing:
         print(f"error: {', '.join(missing)} must be set", file=sys.stderr)
@@ -296,14 +353,21 @@ def cmd_check(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     today = args.today or dt.datetime.now(dt.timezone.utc).date()
-    report = {"today": today.isoformat(), "netbox_vms": len(netbox_vms), "proxmox_vms": len(proxmox_vms),
-              "problems": problems}
+    report = {
+        "today": today.isoformat(),
+        "netbox_vms": len(netbox_vms),
+        "proxmox_vms": len(proxmox_vms),
+        "problems": problems,
+    }
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for p in problems:
         print(p["message"])
-    print(f"{len(problems)} problem(s). Compared {len(netbox_vms)} Terraform-managed VM(s) in NetBox with "
-          f"{len(proxmox_vms)} VM(s) in Proxmox. Nothing was changed.", file=sys.stderr)
+    print(
+        f"{len(problems)} problem(s). Compared {len(netbox_vms)} Terraform-managed VM(s) in NetBox with "
+        f"{len(proxmox_vms)} VM(s) in Proxmox. Nothing was changed.",
+        file=sys.stderr,
+    )
     return EXIT_DRIFT if problems else EXIT_OK
 
 
@@ -311,11 +375,12 @@ def cmd_check(args: argparse.Namespace) -> int:
 # The report issue
 ###############################################################################
 
+
 def load_report(path: Path) -> dict:
     """A malformed report is an error, never "no drift"."""
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ReportError(f"{path}: {e}") from e
     if not isinstance(report, dict) or not isinstance(report.get("problems"), list):
         raise ReportError(f"{path}: not a drift_check.py check --json report")
@@ -351,8 +416,10 @@ def render_body(report: dict, run_url: str | None = None) -> str:
         "| VM | Problem | NetBox | Proxmox |",
         "|---|---|---|---|",
     ]
-    for p in sorted(report["problems"], key=lambda p: (str(p["vm"]), ROW_ORDER.index(p["field"])
-                                                       if p.get("field") in ROW_ORDER else -1)):
+    for p in sorted(
+        report["problems"],
+        key=lambda p: (str(p["vm"]), ROW_ORDER.index(p["field"]) if p.get("field") in ROW_ORDER else -1),
+    ):
         if p["kind"] == "differs":
             what = f"{FIELD_LABELS.get(p.get('field'), p.get('field'))} differs"
             a, b = cell(p.get("netbox")), cell(p.get("proxmox"))
@@ -378,8 +445,10 @@ def render_body(report: dict, run_url: str | None = None) -> str:
 
 
 def render_close_comment(report: dict) -> str:
-    return (f"No drift between NetBox and Proxmox as of **{report['today']}**. Closing this report. "
-            "A new one opens when drift is found.")
+    return (
+        f"No drift between NetBox and Proxmox as of **{report['today']}**. Closing this report. "
+        "A new one opens when drift is found."
+    )
 
 
 def cmd_issue(args: argparse.Namespace) -> int:
@@ -396,10 +465,17 @@ def cmd_issue(args: argparse.Namespace) -> int:
         has_drift = bool(report["problems"])
         lines = sorted({str(p["message"]) for p in report["problems"]})
         for action in sync_and_alert(
-                gh, KIND, title=render_title(report), body=render_body(report, run_url) if has_drift else None,
-                close_comment=render_close_comment(report), nothing="no drift and no open report: nothing to do",
-                items=[(slack_alert.item_id(line), line) for line in lines], what="VM drift",
-                today=report["today"], slack_url=os.environ.get("SLACK_WEBHOOK_URL") or None):
+            gh,
+            KIND,
+            title=render_title(report),
+            body=render_body(report, run_url) if has_drift else None,
+            close_comment=render_close_comment(report),
+            nothing="no drift and no open report: nothing to do",
+            items=[(slack_alert.item_id(line), line) for line in lines],
+            what="VM drift",
+            today=report["today"],
+            slack_url=os.environ.get("SLACK_WEBHOOK_URL") or None,
+        ):
             print(action)
     except SlackFailed as e:
         for action in e.actions:
@@ -416,15 +492,23 @@ def cmd_issue(args: argparse.Namespace) -> int:
 # CLI
 ###############################################################################
 
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
     c = sub.add_parser("check", help="compare NetBox and Proxmox (reads only), one line per problem")
     c.add_argument("--json", type=Path, default=None, help="also write the report to this file")
-    c.add_argument("--insecure", action="store_true",
-                   help="don't verify Proxmox's TLS certificate (self-signed lab certificates only)")
-    c.add_argument("--today", type=dt.date.fromisoformat, default=None,
-                   help="override today's date (YYYY-MM-DD) in the report, for testing")
+    c.add_argument(
+        "--insecure",
+        action="store_true",
+        help="don't verify Proxmox's TLS certificate (self-signed lab certificates only)",
+    )
+    c.add_argument(
+        "--today",
+        type=dt.date.fromisoformat,
+        default=None,
+        help="override today's date (YYYY-MM-DD) in the report, for testing",
+    )
     i = sub.add_parser("issue", help="open, update or close the drift report issue (writes to GitHub)")
     i.add_argument("report", type=Path, help="the file written by check --json")
     args = p.parse_args(argv)

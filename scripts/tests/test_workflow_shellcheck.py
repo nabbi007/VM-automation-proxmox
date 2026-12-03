@@ -17,12 +17,14 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import workflow_shellcheck as script  # noqa: E402
+import workflow_shellcheck as script
 
 try:
     import yaml
+
+    HAVE_YAML = True
 except ImportError:  # pragma: no cover
-    yaml = None
+    HAVE_YAML = False
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -93,15 +95,16 @@ class Parts(unittest.TestCase):
         self.assertIn("$HOME ${VAR}", blank)
         self.assertEqual(blank.splitlines()[0], 'echo "' + "_" * 17 + '"')
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_run_steps(self):
         steps = list(script.run_steps(yaml.safe_load(WORKFLOW)))
-        self.assertEqual([(job, label, kind) for job, label, kind, _ in steps],
-                         [("one", "Uses the workflow default", "sh"), ("one", "Own shell", "bash"),
-                          ("two", "step 1", "bash")])
+        self.assertEqual(
+            [(job, label, kind) for job, label, kind, _ in steps],
+            [("one", "Uses the workflow default", "sh"), ("one", "Own shell", "bash"), ("two", "step 1", "bash")],
+        )
         self.assertNotIn("${{", steps[1][3])
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_every_run_step_of_the_real_workflows_is_read(self):
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = path.read_text(encoding="utf-8")
@@ -129,9 +132,12 @@ class Run(unittest.TestCase):
 
     def run_script(self, shellcheck):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(script.shutil, "which", return_value=shellcheck), \
-                mock.patch.dict("os.environ", {"STUB_LOG": str(self.log)}), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with (
+            mock.patch.object(script.shutil, "which", return_value=shellcheck),
+            mock.patch.dict("os.environ", {"STUB_LOG": str(self.log)}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
             code = script.main([str(self.workflows)])
         return code, out.getvalue(), err.getvalue()
 
@@ -144,7 +150,7 @@ class Run(unittest.TestCase):
         self.assertIn("brew install shellcheck", out)
         self.assertEqual(err, "")
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_problem_is_reported_with_file_job_and_step(self):
         (self.workflows / "demo.yml").write_text(WORKFLOW, encoding="utf-8")
         code, out, _ = self.run_script(self.stub())
@@ -155,17 +161,38 @@ class Run(unittest.TestCase):
         log = self.log.read_text(encoding="utf-8")
         self.assertIn(f"--shell sh --exclude {script.EXCLUDE}", log)
         self.assertIn(f"--shell bash --exclude {script.EXCLUDE}", log)
-        self.assertNotIn("${{", log)       # expressions never reach shellcheck
-        self.assertNotIn("print(", log)    # the python step is not checked
+        self.assertNotIn("${{", log)  # expressions never reach shellcheck
+        self.assertNotIn("print(", log)  # the python step is not checked
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_clean_workflows_pass(self):
         (self.workflows / "demo.yml").write_text(WORKFLOW.replace("echo BAD", "echo good"), encoding="utf-8")
         code, out, _ = self.run_script(self.stub())
         self.assertEqual(code, 0)
         self.assertIn("3 steps in 1 workflow files, no problems", out)
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
+    def test_files_and_jobs_that_are_not_mappings_are_skipped(self):
+        (self.workflows / "demo.yml").write_text(WORKFLOW.replace("echo BAD", "echo good"), encoding="utf-8")
+        (self.workflows / "list.yml").write_text("- not\n- a workflow\n", encoding="utf-8")
+        (self.workflows / "odd.yaml").write_text(
+            "jobs:\n  broken: just text\n  fine:\n    steps:\n      - run: echo BAD\n", encoding="utf-8"
+        )
+        code, out, _ = self.run_script(self.stub())
+        # The odd files do not stop the run, and the one real step in them is still checked.
+        self.assertEqual(code, 1)
+        self.assertIn("odd.yaml: job 'fine', step 'step 1':", out)
+        self.assertIn("problems in 1 of 4 steps in 3 workflow files", out)
+
+    def test_without_pyyaml_says_how_to_install_it(self):
+        (self.workflows / "demo.yml").write_text(WORKFLOW, encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"yaml": None}):  # "import yaml" then fails, as when it is not installed
+            code, out, err = self.run_script(self.stub())
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("PyYAML is needed to read the workflows: pip install -r scripts/requirements.txt", err)
+        self.assertFalse(self.log.exists())  # shellcheck was never started
+
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_no_workflows_or_bad_yaml_is_an_error(self):
         code, _, err = self.run_script(self.stub())
         self.assertEqual(code, 2)
@@ -181,20 +208,61 @@ class MakeCheck(unittest.TestCase):
 
     def test_makefile_runs_every_check(self):
         text = (REPO / "Makefile").read_text(encoding="utf-8")
-        for needed in ("fmt -check", "init -input=false -backend=false", ") validate", ") test\n",
-                       "-test-directory=tests/request", "unittest discover -s scripts/tests",
-                       "actionlint -shellcheck= -pyflakes= .github/workflows/*.yml",
-                       "scripts/workflow_shellcheck.py .github/workflows",
-                       "VM_E2E=require $(PYTHON) -m unittest scripts/tests/test_end_to_end.py"):
+        for needed in (
+            "fmt -check",
+            "init -input=false -backend=false",
+            ") validate",
+            ") test\n",
+            "-test-directory=tests/request",
+            "unittest discover -s scripts/tests",
+            "actionlint -shellcheck= -pyflakes= .github/workflows/*.yml",
+            "scripts/workflow_shellcheck.py .github/workflows",
+            "VM_E2E=require $(PYTHON) -m unittest scripts/tests/test_end_to_end.py",
+            "ruff check scripts;",
+            "ruff format --check --diff scripts;",
+            "mypy;",
+            "VM_E2E=require $(PYTHON) -m coverage run -m unittest discover -s scripts/tests;",
+            "$(PYTHON) -m coverage html -q --fail-under=0;",
+            "$(PYTHON) -m coverage report;",
+            # The VM portal, in Go.
+            "$(GO) vet ./...;",
+            'unformatted="$$(gofmt -l $(GO_DIRS))";',
+            "$(GO) test ./...;",
+            "$(GO) run ./cmd/portal $(PORTAL_ARGS)",
+            # The secret scan.
+            "$(PYTHON) scripts/secret_scan.py",
+        ):
             self.assertIn(needed, text)
+        self.assertIn("\nGO_DIRS := cmd internal\n", text)
+        # The Python portal is gone: nothing may still start or test it.
+        self.assertNotIn("portal/app.py", text)
+        self.assertNotIn("portal/tests", text)
         check = next(line for line in text.splitlines() if line.startswith("check:"))
-        self.assertEqual(check.split(":")[1].split(),
-                         ["tf-fmt", "tf-init", "tf-validate", "tf-test", "tf-test-request", "py-test",
-                          "e2e", "actionlint", "shellcheck"])
+        self.assertEqual(
+            check.split(":")[1].split(),
+            [
+                "tf-fmt",
+                "tf-init",
+                "tf-validate",
+                "tf-test",
+                "tf-test-request",
+                "py-test",
+                "e2e",
+                "go-vet",
+                "go-fmt",
+                "go-test",
+                "actionlint",
+                "shellcheck",
+                "ruff",
+                "mypy",
+                "coverage",
+                "secrets",
+            ],
+        )
         # Recipes must start with a tab, or make stops with "missing separator".
         self.assertNotRegex(text, r"(?m)^ +\S")
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_ci_runs_make_check_on_every_pull_request(self):
         workflow = yaml.safe_load((WORKFLOWS / "terraform.yml").read_text(encoding="utf-8"))
         triggers = workflow[True]  # YAML reads the key "on" as true
@@ -204,11 +272,93 @@ class MakeCheck(unittest.TestCase):
         self.assertEqual(job["if"], "github.event_name == 'pull_request'")
         runs = [step.get("run", "") for step in job["steps"]]
         self.assertIn("make check", runs)
-        # CI must not skip: both tools are checked before "make check".
-        before = "\n".join(runs[:runs.index("make check")])
-        self.assertIn("actionlint -version", before)
-        self.assertIn("shellcheck --version", before)
+        # CI must not skip: every optional tool is checked before "make check".
+        before = "\n".join(runs[: runs.index("make check")])
+        for version in (
+            "go version",
+            "actionlint -version",
+            "gitleaks version",
+            "shellcheck --version",
+            "ruff --version",
+            "mypy --version",
+            "python -m coverage --version",
+        ):
+            self.assertIn(version, before)
+        self.assertIn("-r scripts/requirements-dev.txt", before)
         self.assertNotIn("secrets.", str(job))
+        # Go for the VM portal is installed before "make check", at the version in go.mod.
+        names = [step.get("run") or step.get("uses", "") for step in job["steps"]]
+        setup_go = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-go@"))
+        self.assertLess(job["steps"].index(setup_go), names.index("make check"))
+        self.assertEqual(setup_go["with"]["go-version-file"], "go.mod")
+
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
+    def test_ci_checks_the_go_portal_on_every_push_too(self):
+        workflow = yaml.safe_load((WORKFLOWS / "terraform.yml").read_text(encoding="utf-8"))
+        job = workflow["jobs"]["portal"]
+        self.assertNotIn("if", job)
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        for command in ("go vet ./...", "gofmt -l cmd internal", "go test ./..."):
+            self.assertIn(command, runs)
+        setup_go = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-go@"))
+        self.assertEqual(setup_go["with"]["go-version-file"], "go.mod")
+        # Every push to main starts the workflow, so a change to the Go code does too.
+        self.assertEqual(workflow[True]["push"], {"branches": ["main"]})  # YAML reads the key "on" as true
+        self.assertNotIn("secrets.", str(job))
+
+    def test_the_go_version_is_pinned(self):
+        text = (REPO / "go.mod").read_text(encoding="utf-8")
+        # A full version, like "go 1.26.8": CI installs exactly this one.
+        self.assertRegex(text, r"(?m)^go \d+\.\d+\.\d+$")
+        # Only the standard library: no modules to download, and none to trust.
+        self.assertNotIn("require", re.sub(r"(?m)^\s*//.*$", "", text))
+        self.assertFalse((REPO / "go.sum").exists())
+
+    @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
+    def test_ci_uploads_the_coverage_report_even_when_make_check_failed(self):
+        workflow = yaml.safe_load((WORKFLOWS / "terraform.yml").read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["make-check"]["steps"]
+        names = [step.get("name") or step.get("run") for step in steps]
+        upload = steps[names.index("Upload the coverage report")]
+        self.assertGreater(names.index("Upload the coverage report"), names.index("make check"))
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["if"], "${{ !cancelled() }}")
+        self.assertEqual(upload["with"]["name"], "coverage-html")
+        # The same directory that pyproject.toml tells coverage to write, and git ignores it.
+        self.assertEqual(upload["with"]["path"], "htmlcov")
+        self.assertIn("\n[tool.coverage.html]", (REPO / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn('\ndirectory = "htmlcov"\n', (REPO / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn("\nhtmlcov/\n", (REPO / ".gitignore").read_text(encoding="utf-8"))
+
+    def test_coverage_measures_only_the_scripts_and_has_a_minimum(self):
+        config = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('\nsource = ["scripts"]\n', config)
+        self.assertIn('\nomit = ["scripts/tests/*"]\n', config)
+        self.assertIn("\nbranch = true\n", config)
+        minimum = re.search(r"(?m)^fail_under = (\d+)$", config)
+        self.assertIsNotNone(minimum)
+        assert minimum is not None
+        self.assertGreaterEqual(int(minimum.group(1)), 99)
+        # Nothing is left out of the count: no excluded lines or files beyond the tests.
+        self.assertNotRegex(config, r"exclude_lines|exclude_also|partial_branches")
+        scripts = "".join(p.read_text(encoding="utf-8") for p in sorted((REPO / "scripts").glob("*.py")))
+        self.assertNotIn("pragma: no cover", scripts)
+
+    def test_ruff_and_mypy_check_all_of_scripts_with_pinned_versions(self):
+        # Read as text: tomllib needs Python 3.11, and the scripts support 3.10.
+        config = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('\nfiles = ["scripts"]\n', config)
+        # Nothing is left out: no excluded files and no rules or errors turned off.
+        self.assertNotRegex(config, r"(?m)^\s*(extend-)?(exclude|ignore)\s*=|per-file-ignores|ignore_errors")
+        pins = {}
+        for line in (REPO / "scripts" / "requirements-dev.txt").read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#"):
+                # "name==version", with or without "; python_version ..." after it.
+                name, _, version = line.partition(";")[0].strip().partition("==")
+                pins[name] = version
+        self.assertEqual(sorted(pins), ["coverage", "mypy", "ruff", "types-PyYAML"])
+        for name, version in pins.items():
+            self.assertRegex(version, r"^\d+(\.\d+)+$", name)
 
 
 if __name__ == "__main__":

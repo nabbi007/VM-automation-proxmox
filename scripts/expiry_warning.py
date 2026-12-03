@@ -65,6 +65,7 @@ def issue_number(ticket) -> int | None:
 # find: NetBox -> JSON
 ###############################################################################
 
+
 def find_expiring(vms: list[dict], today: dt.date, days: int) -> tuple[list[dict], list[dict]]:
     """(expiring rows, VMs with an unreadable expires_at). Sorted by date, then name."""
     last = today + dt.timedelta(days=days)
@@ -77,9 +78,15 @@ def find_expiring(vms: list[dict], today: dt.date, days: int) -> tuple[list[dict
         if expires is None:
             invalid.append(vm)
         elif today <= expires <= last:
-            rows.append({"id": vm.get("id"), "name": vm.get("name"),
-                         "expires_at": expires.isoformat(), "days_left": (expires - today).days,
-                         "ticket": cf.get("ticket")})
+            rows.append(
+                {
+                    "id": vm.get("id"),
+                    "name": vm.get("name"),
+                    "expires_at": expires.isoformat(),
+                    "days_left": (expires - today).days,
+                    "ticket": cf.get("ticket"),
+                }
+            )
     rows.sort(key=lambda r: (r["expires_at"], str(r["name"])))
     return rows, invalid
 
@@ -96,8 +103,7 @@ def cmd_find(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_ERROR
     for vm in invalid:
-        print(f"warning: VM {vm.get('name')!r} (id {vm.get('id')}) has an invalid expires_at",
-              file=sys.stderr)
+        print(f"warning: VM {vm.get('name')!r} (id {vm.get('id')}) has an invalid expires_at", file=sys.stderr)
     print(json.dumps({"today": today.isoformat(), "days": args.days, "expiring": rows}, indent=2))
     return EXIT_OK
 
@@ -105,6 +111,7 @@ def cmd_find(args: argparse.Namespace) -> int:
 ###############################################################################
 # post: JSON -> GitHub comments
 ###############################################################################
+
 
 class Issues(GitHub):
     """The GitHub calls both expiry_warning.py and vm_extend.py need."""
@@ -136,24 +143,28 @@ def bot_comment_with(comments: list[dict], text: str) -> bool:
 
     Only bot comments count, so a person cannot hide a warning by pasting the marker.
     """
-    return any((c.get("user") or {}).get("type") == "Bot" and text in (c.get("body") or "")
-               for c in comments)
+    return any((c.get("user") or {}).get("type") == "Bot" and text in (c.get("body") or "") for c in comments)
 
 
 def render_warning(row: dict, login: str | None) -> str:
     n = row["days_left"]
     when = "**today**" if n == 0 else f"in **{n} day{'s' if n != 1 else ''}**"
     who = f"@{login}" if login and LOGIN_RE.fullmatch(login) else "Owner"
-    return "\n".join([
-        marker(row["id"], row["expires_at"]),
-        f"{who}, the VM {cell(row['name'])} expires {when}, on **{row['expires_at']}** "
-        f"({n} day{'s' if n != 1 else ''} left).",
-        "",
-        "To keep it longer, comment `/extend <days>` on this issue, for example `/extend 30`, "
-        f"and ask a senior to add the label `{EXTEND_LABEL}`. The new date may be at most "
-        "90 days from the day of approval. If you don't need the VM any more, do nothing: "
-        "NOC removes it after it expires.",
-    ]) + "\n"
+    return (
+        "\n".join(
+            [
+                marker(row["id"], row["expires_at"]),
+                f"{who}, the VM {cell(row['name'])} expires {when}, on **{row['expires_at']}** "
+                f"({n} day{'s' if n != 1 else ''} left).",
+                "",
+                "To keep it longer, comment `/extend <days>` on this issue, for example `/extend 30`, "
+                f"and ask a senior to add the label `{EXTEND_LABEL}`. The new date may be at most "
+                "90 days from the day of approval. If you don't need the VM any more, do nothing: "
+                "NOC removes it after it expires.",
+            ]
+        )
+        + "\n"
+    )
 
 
 def load_report(path: Path) -> dict:
@@ -164,9 +175,13 @@ def load_report(path: Path) -> dict:
     if not isinstance(report, dict) or not isinstance(report.get("expiring"), list):
         raise ValueError(f"{path}: not an expiry_warning.py find report")
     for row in report["expiring"]:
-        if (not isinstance(row, dict) or not row.get("name") or row.get("id") is None
-                or not isinstance(row.get("days_left"), int)
-                or nbx.parse_date(row.get("expires_at")) is None):
+        if (
+            not isinstance(row, dict)
+            or not row.get("name")
+            or row.get("id") is None
+            or not isinstance(row.get("days_left"), int)
+            or nbx.parse_date(row.get("expires_at")) is None
+        ):
             raise ValueError(f"{path}: every VM needs an id, a name, an expires_at and days_left")
     return report
 
@@ -214,14 +229,15 @@ def cmd_post(args: argparse.Namespace) -> int:
 # CLI
 ###############################################################################
 
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
     f = sub.add_parser("find", help="list VMs that expire soon (reads NetBox, prints JSON)")
-    f.add_argument("--days", type=int, default=DEFAULT_DAYS,
-                   help=f"warn this many days ahead (default {DEFAULT_DAYS})")
-    f.add_argument("--today", type=dt.date.fromisoformat, default=None,
-                   help="override today's date (YYYY-MM-DD), for testing")
+    f.add_argument("--days", type=int, default=DEFAULT_DAYS, help=f"warn this many days ahead (default {DEFAULT_DAYS})")
+    f.add_argument(
+        "--today", type=dt.date.fromisoformat, default=None, help="override today's date (YYYY-MM-DD), for testing"
+    )
     o = sub.add_parser("post", help="comment on the request issues (writes to GitHub)")
     o.add_argument("report", type=Path, help="output of expiry_warning.py find")
     args = p.parse_args(argv)

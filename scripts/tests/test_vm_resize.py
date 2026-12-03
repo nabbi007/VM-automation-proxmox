@@ -19,19 +19,22 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pr_plan_comment  # noqa: E402
-import vm_request  # noqa: E402
-import vm_resize as script  # noqa: E402
-from fakes import GH_TOKEN, NB_TOKEN, FakeGitHub, FakeNetBox, ServerCase, nb_vm  # noqa: E402
+import pr_plan_comment
+import vm_request
+import vm_resize as script
+from fakes import GH_TOKEN, NB_TOKEN, FakeGitHub, FakeNetBox, ServerCase, nb_vm
 
 try:
     import yaml
+
+    HAVE_YAML = True
 except ImportError:  # pragma: no cover
-    yaml = None
+    HAVE_YAML = False
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "vm-resize.yml"
@@ -41,21 +44,28 @@ CONFIG = vm_request.load_config(vm_request.DEFAULT_CONFIG)
 
 
 def issue_body(name="dev-kafka-test", cpu="4", ram="8", disk="80", reason="The load test needs more memory"):
-    fields = [("VM name", name), ("New CPU cores", cpu), ("New RAM (GiB)", ram),
-              ("New disk (GiB)", disk), ("Reason", reason)]
-    return "\n\n".join(f"### {label}\n\n{value if value is not None else '_No response_'}"
-                       for label, value in fields)
+    fields = [
+        ("VM name", name),
+        ("New CPU cores", cpu),
+        ("New RAM (GiB)", ram),
+        ("New disk (GiB)", disk),
+        ("Reason", reason),
+    ]
+    return "\n\n".join(f"### {label}\n\n{value if value is not None else '_No response_'}" for label, value in fields)
 
 
 def tfvars_dict(text):
     """key = value lines of a generated tfvars, values parsed as JSON."""
-    return {k.strip(): json.loads(v) for k, v in
-            (line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#"))}
+    return {
+        k.strip(): json.loads(v)
+        for k, v in (line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#"))
+    }
 
 
 ###############################################################################
 # Parts
 ###############################################################################
+
 
 class Parts(unittest.TestCase):
     def test_limits_are_the_same_as_for_a_request(self):
@@ -65,16 +75,21 @@ class Parts(unittest.TestCase):
                 sizes, _ = script.check_sizes({**good, field: str(value)})
                 self.assertEqual(sizes[field], value)
             for value in (low - 1, high + 1):
-                with self.assertRaisesRegex(script.Refused, re.escape(
-                        f"{script.SIZE_FIELDS[field]}: {value} must be from {low} to {high}")):
+                with self.assertRaisesRegex(
+                    script.Refused, re.escape(f"{script.SIZE_FIELDS[field]}: {value} must be from {low} to {high}")
+                ):
                     script.check_sizes({**good, field: str(value)})
 
     def test_all_size_problems_at_once(self):
         with self.assertRaises(script.Refused) as ctx:
             script.check_sizes({"cpu": "lots", "ram_gb": "0", "reason": " "})
         text = str(ctx.exception)
-        for part in ("CPU cores: `lots` must be a whole number", "RAM (GiB): 0 must be from 1 to 64",
-                     "Disk (GiB): missing", "Reason: missing"):
+        for part in (
+            "CPU cores: `lots` must be a whole number",
+            "RAM (GiB): 0 must be from 1 to 64",
+            "Disk (GiB): missing",
+            "Reason: missing",
+        ):
             self.assertIn(part, text)
 
     def test_reason_too_long(self):
@@ -92,8 +107,9 @@ class Parts(unittest.TestCase):
             script.check_change({"cpu": 2, "ram_gb": 4, "disk_gb": 40}, now)
 
     def test_numbers_from_netbox(self):
-        self.assertEqual([script.whole(v) for v in (2, 2.0, "2.00", None, "x", 2.5, -1)],
-                         [2, 2, 2, None, None, None, None])
+        self.assertEqual(
+            [script.whole(v) for v in (2, 2.0, "2.00", None, "x", 2.5, -1)], [2, 2, 2, None, None, None, None]
+        )
 
     def test_vlan_from_the_primary_ip(self):
         self.assertEqual(script.vlan_of(nb_vm(1, "dev-a", "2027-01-01"), CONFIG), 99)
@@ -104,20 +120,28 @@ class Parts(unittest.TestCase):
 
     def test_created_at_is_kept_when_it_fits(self):
         today = dt.date(2026, 12, 1)
-        values, notes = script.build_tfvars(nb_vm(1, "dev-a", "2026-12-20", ticket="GH-1", created_at="2026-11-20"),
-                                            {"cpu": 4, "ram_gb": 8, "disk_gb": 80}, CONFIG, today)
+        values, notes = script.build_tfvars(
+            nb_vm(1, "dev-a", "2026-12-20", ticket="GH-1", created_at="2026-11-20"),
+            {"cpu": 4, "ram_gb": 8, "disk_gb": 80},
+            CONFIG,
+            today,
+        )
         self.assertEqual((values["created_at"], values["ttl_days"]), ("2026-11-20", 30))
         self.assertEqual(notes, [])
 
     def test_created_at_moves_after_a_long_extension(self):
         today = dt.date(2026, 12, 1)
-        values, notes = script.build_tfvars(nb_vm(1, "dev-a", "2027-02-15", ticket="GH-1", created_at="2026-11-01"),
-                                            {"cpu": 4, "ram_gb": 8, "disk_gb": 80}, CONFIG, today)
+        values, notes = script.build_tfvars(
+            nb_vm(1, "dev-a", "2027-02-15", ticket="GH-1", created_at="2026-11-01"),
+            {"cpu": 4, "ram_gb": 8, "disk_gb": 80},
+            CONFIG,
+            today,
+        )
         self.assertEqual((values["created_at"], values["ttl_days"]), ("2026-12-01", 76))
         self.assertIn("`created_at` changes from 2026-11-01 to 2026-12-01", notes[0])
 
     def test_form_matches_the_script(self):
-        if yaml is None:
+        if not HAVE_YAML:
             self.skipTest("PyYAML not installed")
         form = yaml.safe_load(TEMPLATE.read_text())
         self.assertEqual(form["labels"], [script.REQUEST_LABEL])
@@ -130,6 +154,7 @@ class Parts(unittest.TestCase):
 # The run against fake NetBox and fake GitHub
 ###############################################################################
 
+
 class ResizeCase(ServerCase):
     """Fake issue #57 asking to resize dev-kafka-test, and the VM in NetBox. No tests here."""
 
@@ -137,8 +162,10 @@ class ResizeCase(ServerCase):
         super().setUp()
         FakeGitHub.add_issue(57, author="alice", labels=("vm-resize", "resize-approved"))
         FakeGitHub.issues[57]["body"] = issue_body()
-        FakeNetBox.vms = [nb_vm(7, "dev-kafka-test", "2026-12-20", ticket="GH-42", created_at="2026-11-20"),
-                          nb_vm(8, "dev-other", "2026-12-20", ticket="GH-43")]
+        FakeNetBox.vms = [
+            nb_vm(7, "dev-kafka-test", "2026-12-20", ticket="GH-42", created_at="2026-11-20"),
+            nb_vm(8, "dev-other", "2026-12-20", ticket="GH-43"),
+        ]
 
     def event(self, sender="senior-a", body=None, labels=None):
         issue = {k: v for k, v in FakeGitHub.issues[57].items() if k != "_comments"}
@@ -146,16 +173,24 @@ class ResizeCase(ServerCase):
             issue["body"] = body
         if labels is not None:
             issue["labels"] = [{"name": n} for n in labels]
-        return {"action": "labeled", "label": {"name": "resize-approved"}, "issue": issue,
-                "sender": {"login": sender}}
+        return {"action": "labeled", "label": {"name": "resize-approved"}, "issue": issue, "sender": {"login": sender}}
 
     def run_resize(self, event=None, today=TODAY):
         path = self.tmp / "event.json"
         path.write_text(json.dumps(event or self.event()))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = script.main([str(path), "-o", str(self.tmp / "terraform.tfvars"),
-                                "--about", str(self.tmp / "about.md"), "--today", today])
+            code = script.main(
+                [
+                    str(path),
+                    "-o",
+                    str(self.tmp / "terraform.tfvars"),
+                    "--about",
+                    str(self.tmp / "about.md"),
+                    "--today",
+                    today,
+                ]
+            )
         return code, out.getvalue(), err.getvalue()
 
     def assertRefused(self, reason, **kwargs):
@@ -183,14 +218,26 @@ class Resize(ResizeCase):
         text = (self.tmp / "terraform.tfvars").read_text()
         self.assertTrue(text.startswith("# Generated by scripts/vm_resize.py from issue #57 and NetBox."))
         values = tfvars_dict(text)
-        self.assertEqual({k: values[k] for k in ("vm_name", "cpu_cores", "memory_mb", "disk_gb")},
-                         {"vm_name": "dev-kafka-test", "cpu_cores": 4, "memory_mb": 8192, "disk_gb": 80})
+        self.assertEqual(
+            {k: values[k] for k in ("vm_name", "cpu_cores", "memory_mb", "disk_gb")},
+            {"vm_name": "dev-kafka-test", "cpu_cores": 4, "memory_mb": 8192, "disk_gb": 80},
+        )
         # From NetBox, not from the resize issue: the ticket stays the original request's.
-        self.assertEqual({k: values[k] for k in ("requester", "purpose", "ticket", "created_at", "ttl_days",
-                                                 "netbox_prefix", "vlan_id")},
-                         {"requester": "alice@example.org", "purpose": "Kafka upgrade test", "ticket": "GH-42",
-                          "created_at": "2026-11-20", "ttl_days": 30, "netbox_prefix": "10.99.99.0/24",
-                          "vlan_id": 99})
+        self.assertEqual(
+            {
+                k: values[k]
+                for k in ("requester", "purpose", "ticket", "created_at", "ttl_days", "netbox_prefix", "vlan_id")
+            },
+            {
+                "requester": "alice@example.org",
+                "purpose": "Kafka upgrade test",
+                "ticket": "GH-42",
+                "created_at": "2026-11-20",
+                "ttl_days": 30,
+                "netbox_prefix": "10.99.99.0/24",
+                "vlan_id": 99,
+            },
+        )
         for key, value in CONFIG["placement"].items():
             self.assertEqual(values[key], value)
         # The script itself posts nothing on success: the plan comment comes next.
@@ -204,9 +251,20 @@ class Resize(ResizeCase):
         self.run_resize()
         resized = tfvars_dict((self.tmp / "terraform.tfvars").read_text())
         clean, errors = vm_request.check_request(
-            {"name": "dev-kafka-test", "cpu": 4, "ram_gb": 8, "disk_gb": 80, "vlan": 99,
-             "owner": "alice@example.org", "reason": "Kafka upgrade test", "expires_at": "2026-12-20",
-             "ticket": "GH-42"}, CONFIG, dt.date(2026, 11, 20))
+            {
+                "name": "dev-kafka-test",
+                "cpu": 4,
+                "ram_gb": 8,
+                "disk_gb": 80,
+                "vlan": 99,
+                "owner": "alice@example.org",
+                "reason": "Kafka upgrade test",
+                "expires_at": "2026-12-20",
+                "ticket": "GH-42",
+            },
+            CONFIG,
+            dt.date(2026, 11, 20),
+        )
         self.assertEqual(errors, [])
         self.assertEqual(resized, vm_request.tfvars_values(clean, CONFIG, dt.date(2026, 11, 20)))
 
@@ -214,8 +272,11 @@ class Resize(ResizeCase):
         FakeGitHub.issues[57]["body"] = issue_body(reason="needs @senior-b `more` <b>RAM</b>")
         self.run_resize()
         about = (self.tmp / "about.md").read_text()
-        self.assertIn("**Resize of `dev-kafka-test`**, approved by @senior-a. NetBox VM ID `7`, "
-                      "ticket `GH-42`, owner `alice@example.org`.", about)
+        self.assertIn(
+            "**Resize of `dev-kafka-test`**, approved by @senior-a. NetBox VM ID `7`, "
+            "ticket `GH-42`, owner `alice@example.org`.",
+            about,
+        )
         self.assertIn("| CPU cores | 2 | 4 ✏️ |", about)
         self.assertIn("| RAM (GiB) | 4 | 8 ✏️ |", about)
         self.assertIn("| Disk (GiB) | 40 | 80 ✏️ |", about)
@@ -236,16 +297,19 @@ class Resize(ResizeCase):
         self.assertEqual(self.run_resize()[0], script.EXIT_OK)
         values = tfvars_dict((self.tmp / "terraform.tfvars").read_text())
         self.assertEqual((values["created_at"], values["ttl_days"]), (TODAY, 86))
-        self.assertEqual(dt.date.fromisoformat(values["created_at"]) + dt.timedelta(days=values["ttl_days"]),
-                         dt.date(2027, 2, 25))
+        self.assertEqual(
+            dt.date.fromisoformat(values["created_at"]) + dt.timedelta(days=values["ttl_days"]), dt.date(2027, 2, 25)
+        )
         self.assertIn("Note: `created_at` changes", (self.tmp / "about.md").read_text())
 
     # --- refused --------------------------------------------------------------
 
     def test_refused_disk_shrink(self):
         FakeGitHub.issues[57]["body"] = issue_body(disk="30")
-        self.assertRefused("the disk cannot shrink: 30 GiB is smaller than the 40 GiB it has now. "
-                           "Proxmox can only grow a disk. Ask for 40 GiB or more.")
+        self.assertRefused(
+            "the disk cannot shrink: 30 GiB is smaller than the 40 GiB it has now. "
+            "Proxmox can only grow a disk. Ask for 40 GiB or more."
+        )
 
     def test_refused_non_senior(self):
         self.assertRefused("@mallory is not in VM_APPROVERS", event=self.event(sender="mallory"))
@@ -253,8 +317,9 @@ class Resize(ResizeCase):
 
     def test_refused_self_approval(self):
         with mock.patch.dict(os.environ, {"VM_APPROVERS": "alice,senior-a"}):
-            self.assertRefused("a resize cannot be approved by the person who asked for it",
-                               event=self.event(sender="Alice"))
+            self.assertRefused(
+                "a resize cannot be approved by the person who asked for it", event=self.event(sender="Alice")
+            )
 
     def test_refused_without_approvers(self):
         with mock.patch.dict(os.environ, {"VM_APPROVERS": ""}):
@@ -284,8 +349,11 @@ class Resize(ResizeCase):
     def test_refused_sizes_out_of_limits(self):
         FakeGitHub.issues[57]["body"] = issue_body(cpu="17", ram="65", disk="501")
         comment = self.assertRefused("the new size is not valid:")
-        for line in ("- CPU cores: 17 must be from 1 to 16", "- RAM (GiB): 65 must be from 1 to 64",
-                     "- Disk (GiB): 501 must be from 8 to 500"):
+        for line in (
+            "- CPU cores: 17 must be from 1 to 16",
+            "- RAM (GiB): 65 must be from 1 to 64",
+            "- Disk (GiB): 501 must be from 8 to 500",
+        ):
             self.assertIn(line, comment)
 
     def test_refused_missing_field(self):
@@ -321,6 +389,48 @@ class Resize(ResizeCase):
         self.assertRefused("this is not a `vm-resize` issue", event=self.event(labels=("vm-request",)))
 
     # --- errors -----------------------------------------------------------------
+
+    def test_refused_primary_ip_that_is_not_an_address(self):
+        FakeNetBox.by_id(7)["primary_ip4"]["address"] = "dhcp"
+        comment = self.assertRefused("the VM has no primary IPv4 address in NetBox, so its VLAN is not known")
+        self.assertIn("NOC must check NetBox", comment)
+        self.assertFalse((self.tmp / "terraform.tfvars").exists())
+
+    def test_refused_expiry_date_that_cannot_be_read(self):
+        FakeNetBox.by_id(7)["custom_fields"]["expires_at"] = "next month"
+        self.assertRefused("the VM has no valid `expires_at` in NetBox. NOC must fix it")
+        self.assertFalse((self.tmp / "terraform.tfvars").exists())
+
+    def test_missing_github_settings(self):
+        for name in ("GITHUB_TOKEN", "GITHUB_REPOSITORY"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: ""}):
+                code, _, err = self.run_resize()
+                self.assertEqual(code, script.EXIT_ERROR)
+                self.assertIn("GITHUB_TOKEN and GITHUB_REPOSITORY must be set", err)
+        self.assertEqual(FakeGitHub.requests + FakeNetBox.requests, [])
+
+    def test_bad_config_file_stops_before_anything_is_read(self):
+        event = self.tmp / "event.json"
+        event.write_text(json.dumps(self.event()))
+        config = self.tmp / "config.json"
+        config.write_text(json.dumps({"vlans": {"99": {"netbox_prefix": None}}}))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = script.main(
+                [
+                    str(event),
+                    "-o",
+                    str(self.tmp / "terraform.tfvars"),
+                    "--about",
+                    str(self.tmp / "about.md"),
+                    "--config",
+                    str(config),
+                ]
+            )
+        self.assertEqual(code, script.EXIT_ERROR)
+        self.assertIn(f"error: config {config}: bad VLAN entry 99", err.getvalue())
+        self.assertEqual(FakeGitHub.requests + FakeNetBox.requests, [])
+        self.assertFalse((self.tmp / "terraform.tfvars").exists())
 
     def test_netbox_outage(self):
         FakeNetBox.fail_with = 503
@@ -378,12 +488,29 @@ Success! 1 passed, 0 failed.
 class EndToEnd(ResizeCase):
     def post_plan(self, plan=MOCK_PLAN, exit_code="0"):
         (self.tmp / "plan.txt").write_text(plan)
-        env = {"GITHUB_TOKEN": GH_TOKEN, "GITHUB_REPOSITORY": "noc/vm-automation", "GITHUB_API_URL": self.gh_url,
-               "PR_NUMBER": "57", "GITHUB_SERVER_URL": "https://github.example.test", "GITHUB_RUN_ID": "99"}
+        env = {
+            "GITHUB_TOKEN": GH_TOKEN,
+            "GITHUB_REPOSITORY": "noc/vm-automation",
+            "GITHUB_API_URL": self.gh_url,
+            "PR_NUMBER": "57",
+            "GITHUB_SERVER_URL": "https://github.example.test",
+            "GITHUB_RUN_ID": "99",
+        }
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = pr_plan_comment.main(["--mode", "mock", "--plan", str(self.tmp / "plan.txt"),
-                                         "--exit-code", exit_code, "--about-file", str(self.tmp / "about.md")], env)
+            code = pr_plan_comment.main(
+                [
+                    "--mode",
+                    "mock",
+                    "--plan",
+                    str(self.tmp / "plan.txt"),
+                    "--exit-code",
+                    exit_code,
+                    "--about-file",
+                    str(self.tmp / "about.md"),
+                ],
+                env,
+            )
         self.assertEqual(code, pr_plan_comment.EXIT_OK, err.getvalue())
         return out.getvalue()
 
@@ -420,17 +547,27 @@ class EndToEnd(ResizeCase):
         self.assertIn("**Resize of `dev-kafka-test`**", comment)
 
 
-@unittest.skipIf(shutil.which("terraform") is None
-                 or not (REPO / "terraform" / ".terraform" / "providers").is_dir(),
-                 "needs terraform and an initialised terraform/ (terraform init -backend=false)")
+@unittest.skipIf(
+    shutil.which("terraform") is None or not (REPO / "terraform" / ".terraform" / "providers").is_dir(),
+    "needs terraform and an initialised terraform/ (terraform init -backend=false)",
+)
 class TerraformAcceptsTheTfvars(ResizeCase):
     def test_generated_tfvars_pass_terraform(self):
         self.assertEqual(self.run_resize()[0], script.EXIT_OK)
         result = subprocess.run(
-            ["terraform", "test", "-no-color", "-test-directory=tests/request",
-             f"-var-file={self.tmp / 'terraform.tfvars'}"],
-            cwd=REPO / "terraform", capture_output=True, text=True, timeout=300,
-            env={**os.environ, "TF_IN_AUTOMATION": "1"})
+            [
+                "terraform",
+                "test",
+                "-no-color",
+                "-test-directory=tests/request",
+                f"-var-file={self.tmp / 'terraform.tfvars'}",
+            ],
+            cwd=REPO / "terraform",
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env={**os.environ, "TF_IN_AUTOMATION": "1"},
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed, 0 failed", result.stdout)
 
@@ -439,8 +576,14 @@ class TerraformAcceptsTheTfvars(ResizeCase):
 # The workflow file
 ###############################################################################
 
-@unittest.skipIf(yaml is None, "PyYAML not installed")
+
+@unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
+    # Set in setUpClass.
+    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
+    job: dict[str, Any]
+    steps: dict[str, dict[str, Any]]
+
     @classmethod
     def setUpClass(cls):
         cls.wf = yaml.safe_load(WORKFLOW.read_text())
@@ -449,8 +592,10 @@ class Workflow(unittest.TestCase):
 
     def test_runs_only_when_resize_approved_is_added_to_a_resize_issue(self):
         self.assertEqual(self.wf.get("on", self.wf.get(True)), {"issues": {"types": ["labeled"]}})
-        self.assertEqual(self.job["if"], "github.event.label.name == 'resize-approved' && "
-                                         "contains(github.event.issue.labels.*.name, 'vm-resize')")
+        self.assertEqual(
+            self.job["if"],
+            "github.event.label.name == 'resize-approved' && contains(github.event.issue.labels.*.name, 'vm-resize')",
+        )
 
     def test_permissions(self):
         self.assertEqual(self.wf["permissions"], {"contents": "read"})
@@ -458,12 +603,18 @@ class Workflow(unittest.TestCase):
 
     def test_check_step_gets_the_read_only_netbox_token_and_the_approvers(self):
         step = self.steps["Check the resize request"]
-        self.assertEqual(step["env"], {"GITHUB_TOKEN": "${{ github.token }}",
-                                       "VM_APPROVERS": "${{ vars.VM_APPROVERS }}",
-                                       "NETBOX_URL": "${{ secrets.NETBOX_URL }}",
-                                       "NETBOX_TOKEN": "${{ secrets.NETBOX_TOKEN }}"})
-        self.assertIn('scripts/vm_resize.py "$GITHUB_EVENT_PATH" -o out/terraform.tfvars --about out/about.md',
-                      step["run"])
+        self.assertEqual(
+            step["env"],
+            {
+                "GITHUB_TOKEN": "${{ github.token }}",
+                "VM_APPROVERS": "${{ vars.VM_APPROVERS }}",
+                "NETBOX_URL": "${{ secrets.NETBOX_URL }}",
+                "NETBOX_TOKEN": "${{ secrets.NETBOX_TOKEN }}",
+            },
+        )
+        self.assertIn(
+            'scripts/vm_resize.py "$GITHUB_EVENT_PATH" -o out/terraform.tfvars --about out/about.md', step["run"]
+        )
 
     def test_no_secrets_outside_the_check_step(self):
         for name, step in self.steps.items():

@@ -22,7 +22,7 @@ How a test or dev VM is requested, approved, built, kept, extended and removed w
 | 4. Build | NOC | `terraform apply` with that `terraform.tfvars` | **No**, by hand |
 | 5. Watch | `vm-expiry` workflow | Every day at 06:00 UTC: one issue that lists the expired VMs, and a warning on the request issue of every VM that expires within 7 days | Yes |
 | 6a. Extend | Developer + senior | Comment `/extend 30`, add the `extend-approved` label. The `vm-extend` workflow changes `expires_at` in NetBox | Yes, after the label |
-| 6b. Remove | NOC | `terraform destroy` | **No**, by hand |
+| 6b. Remove | NOC | `terraform destroy`. Anyone can ask for it with **Request delete** in the VM portal ([section 14](#14-the-vm-portal)) | **No**, by hand |
 | Every Monday: Drift check | `drift-check` workflow | Compares NetBox and Proxmox, keeps one issue that lists the differences | Yes. Fixing them is **by hand** |
 | Any time: Resize | Developer + senior + NOC | Issue form **VM resize**, add the `resize-approved` label. The `vm-resize` workflow checks it and comments the plan. NOC runs `terraform apply` | Check yes, apply **by hand** |
 
@@ -379,7 +379,7 @@ Never change the **VM name** in a request. Another name is another state key, an
 
 ### 9.1 Find the VM and its request
 
-- The VM name is in the expiry issue.
+- The VM name is in the expiry issue, or in a `vm-delete` issue opened from the VM portal ([section 14](#14-the-vm-portal)). Close that issue when the VM is gone.
 - The request issue number: NetBox shows the ticket of the VM (custom field `ticket`, for example `GH-42` = issue 42). Or search:
   ```sh
   gh issue list --label vm-request --state all --search "dev-kafka-test in:body"
@@ -649,7 +649,7 @@ Before you push a change to this repository, run this from the repository root:
 make check
 ```
 
-It needs no servers and no credentials: Terraform uses mock providers and the script tests use fakes. It stops at the first step that fails.
+It needs no servers and no credentials: Terraform uses mock providers and the script and portal tests use fakes. It stops at the first step that fails.
 
 | Step | What it runs |
 |---|---|
@@ -659,23 +659,48 @@ It needs no servers and no credentials: Terraform uses mock providers and the sc
 | 4 | `terraform test`, then again for the tfvars that `scripts/vm_request.py check` writes from the example request |
 | 5 | All Python script tests in `scripts/tests`, except the end-to-end test |
 | 6 | The end-to-end test, `scripts/tests/test_end_to_end.py` (see below) |
-| 7 | `actionlint` on every workflow in `.github/workflows` |
-| 8 | `shellcheck` on the shell code inside the workflows (`scripts/workflow_shellcheck.py` takes it out of each `run:` step) |
+| 7 | `go vet ./...`: likely mistakes in the Go code of the VM portal ([section 14](#14-the-vm-portal)) |
+| 8 | `gofmt -l` on the Go code in `cmd/` and `internal/`. It lists the files that are not formatted, and fails if there is one |
+| 9 | `go test ./...`: the VM portal's tests, with a fake NetBox and a fake GitHub (`internal/testfakes`) |
+| 10 | `actionlint` on every workflow in `.github/workflows` |
+| 11 | `shellcheck` on the shell code inside the workflows (`scripts/workflow_shellcheck.py` takes it out of each `run:` step) |
+| 12 | `ruff check` (lint) and `ruff format --check` (formatting) on all Python in `scripts/`, the tests included |
+| 13 | `mypy` (type checks) on all Python in `scripts/`, the tests included |
+| 14 | Test coverage of the scripts: every script test again, under `coverage`. Prints a report per file and fails below the minimum (see below) |
+| 15 | `gitleaks` on the working tree and the full git history, with the rules of `.gitleaks.toml` (`scripts/secret_scan.py`, [section 15](#15-secret-scanning-gitleaks)) |
 
 **The end-to-end test** walks one VM through its whole life with the fakes in `scripts/tests/fakes.py`: the request issue, the `approved` label and the workflow's approver check, the tfvars, a Terraform plan with the mock providers, the VM in the fake NetBox and Proxmox (built from the plan, as `terraform apply` would), the warning 7 days before expiry, `/extend 30` and `extend-approved`, a resize, a drift check with no drift, and the expiry: the daily issue lists the VM and Slack gets exactly one alert. Each step has its own fixed date, so the result never depends on today. Run it alone with `make e2e`. It needs an initialised `terraform/`; `make check` runs `terraform init` first.
 
 **What you need:** `make`, Terraform 1.10 or newer (CI uses 1.17), Python 3.10 or newer, and PyYAML (`pip install -r scripts/requirements.txt`).
 
-**`actionlint` and `shellcheck` are optional.** If one is not installed, its step prints how to install it and is skipped. The last lines of the output say what was skipped. To install them:
+**Go, `actionlint`, `shellcheck`, `ruff`, `mypy`, `coverage` and `gitleaks` are optional.** If one is not installed, its step prints how to install it and is skipped. Without Go, steps 7 to 9 (the VM portal) are skipped. The last lines of the output say what was skipped. To install them:
 
 ```sh
 sudo apt-get install shellcheck      # Debian, Ubuntu. macOS: brew install shellcheck
 brew install actionlint              # or: go install github.com/rhysd/actionlint/cmd/actionlint@latest
+pip install -r scripts/requirements-dev.txt   # ruff, mypy, the PyYAML type stubs and coverage, at the pinned versions
+brew install gitleaks                # or download a release: https://github.com/gitleaks/gitleaks/releases
 ```
 
-**One step alone:** `make tf-fmt`, `make tf-validate`, `make tf-test`, `make tf-test-request`, `make py-test`, `make e2e`, `make actionlint` or `make shellcheck`.
+Go: install it from `https://go.dev/doc/install`. Any Go from 1.21 on works: the version the portal needs is pinned in `go.mod`, and an older Go downloads that version by itself the first time.
 
-**In CI:** the `make-check` job of the `terraform` workflow runs `make check` on every pull request. There both tools are installed, and the job fails if one is missing, so nothing is skipped.
+**Go code (the VM portal):** `cmd/portal` and `internal/` use only the Go standard library, so `go.mod` has no `require` line and there is no `go.sum`. `make check` runs the Go commands with `CGO_ENABLED=0`: the portal has no C code, so no C compiler is needed. To fix the formatting: `gofmt -w cmd internal`. To see how much of the Go code the tests run: `go test -cover ./...` (it is not part of the Python coverage number below).
+
+**Python code quality:** ruff and mypy check every `.py` file in `scripts/`, the tests included. Their settings are in `pyproject.toml` at the repository root, and their versions are pinned in `scripts/requirements-dev.txt`. Use the pinned versions: another version can report other problems. No rule is turned off for the whole code. If a line really must be left as it is, ignore only that one line, with only the one code and a short reason, for example `# noqa: E501 - a URL that can't be split` or `# type: ignore[assignment]  # <why>`. ruff reports a `# noqa` comment that no longer hides anything (`RUF100`), and mypy reports such a `# type: ignore` (`warn_unused_ignores`).
+
+**Test coverage:** `make coverage` runs every script test, the end-to-end test included, under `coverage` and shows how much of the scripts the tests run. Only `scripts/*.py` count, not the tests, and both lines and branches count: an `if` whose other side no test runs is not fully covered. The settings are in `pyproject.toml`, the version in `scripts/requirements-dev.txt` (it needs Python 3.11 or newer).
+
+- **The report** has one line per script. `Missing` lists what no test ran: `104` is line 104, `104->106` is the jump from line 104 to line 106 (one side of an `if`).
+- **The HTML report** is written to `htmlcov/` (git-ignored). Open `htmlcov/index.html` and click a script: lines that no test ran are red.
+- **The minimum** is `fail_under` in `pyproject.toml`, now 99. The total was 99.86 % when it was set. Below the minimum, `make coverage` and `make check` fail.
+- **When you add code**, add the tests for it in the same pull request, most of all for the error paths: NetBox or Proxmox down, a rejected token, a GitHub error, an input file that is missing or broken. A test must check a result (an exit code, a message, what was sent or not sent), not only run the code.
+- **Never lower the minimum** to make a pull request pass, and do not mark lines with `# pragma: no cover`: the test `test_workflow_shellcheck.py` fails on both. When the total reaches 100, set the minimum to 100.
+
+**One step alone:** `make tf-fmt`, `make tf-validate`, `make tf-test`, `make tf-test-request`, `make py-test`, `make e2e`, `make go-vet`, `make go-fmt`, `make go-test`, `make actionlint`, `make shellcheck`, `make ruff`, `make mypy`, `make coverage` or `make secrets`.
+
+**In CI:** the `make-check` job of the `terraform` workflow runs `make check` on every pull request. There Go and all six tools are installed (Go at the version in `go.mod`; ruff, mypy and coverage from `scripts/requirements-dev.txt`; gitleaks as a pinned release that is checked by its sha256), and the job fails if one is missing, so nothing is skipped. The `gitleaks` job of the same workflow scans the full git history on every pull request and every push to `main` ([section 15](#15-secret-scanning-gitleaks)). The `portal` job of the same workflow runs `go vet`, `gofmt -l` and `go test ./...` alone, also on a push to `main` that changes the Go code. The job uploads the HTML coverage report as the artifact `coverage-html` (on the run's page, under **Artifacts**), also when the coverage step failed: download it and open `index.html`.
+
+**Workflow security rules:** step 5 includes `scripts/tests/test_workflow_security.py`. It fails if a workflow uses an action that is not pinned to a full commit SHA (with the version in a comment, like `# v4.4.0`), has no top-level `permissions:` (it must be only `contents: read`; a job that needs more sets its own), has a job without `permissions:` or `timeout-minutes:`, uses `pull_request_target`, or puts a `${{ github.event... }}` value straight into a `run:` script instead of passing it through `env:`. Dependabot (`.github/dependabot.yml`) opens a pull request once a week when a pinned action, a Python package in `scripts/requirements.txt` or `scripts/requirements-dev.txt`, or a Go module in `go.mod` has a new version (the portal uses no Go module today, only the standard library); for an action it changes the SHA and the version comment together. ruff, mypy, the type stubs and coverage come in one pull request. A new ruff or mypy can find new problems: fix them in that pull request.
 
 | If this fails | Do this |
 |---|---|
@@ -685,6 +710,184 @@ brew install actionlint              # or: go install github.com/rhysd/actionlin
 | The end-to-end test | The failing line names the step. The plans it read are not kept: rerun it with `python3 -m unittest scripts/tests/test_end_to_end.py -v` |
 | `actionlint` | The message gives the workflow file, line and column |
 | `shellcheck` | The message gives the workflow file, job and step. Line numbers count from the first line of that step's `run:` text. Each code (`SC2086`) is explained at `https://www.shellcheck.net/wiki/` |
+| `ruff check` | The message gives the file, line and rule code (`F401`). Many are fixed by `ruff check --fix scripts`; each code is explained by `ruff rule F401` |
+| `ruff format --check` | Run `ruff format scripts` and commit the result. It changes only the layout, never what the code does |
+| `mypy` | The message gives the file, line and error code (`[arg-type]`). Fix the code or its type hints; a value that can be `None` usually needs a check first |
+| `go vet` | The message gives the Go file and line. Fix the code |
+| `gofmt -l` | It printed the files that are not formatted. Run `gofmt -w cmd internal` and commit the result. It changes only the layout |
+| `go test` | The output names the failing test (`--- FAIL: TestName`), with the file and line. Run it alone: `go test ./internal/portal -run TestName -v` |
+| Coverage: a test fails | The same tests as step 5 and 6. Run the failing file alone, as for a Python test |
+| `gitleaks` (`SECRETS FOUND`) | [Section 15.3](#153-if-gitleaks-finds-something). If it is a real secret: rotate it first |
+| Coverage: `total of ... is less than fail-under` | New code has no test. The `Missing` column names the lines; `htmlcov/index.html` shows them in red. Add tests for them. Do not lower `fail_under` |
+
+## 14. The VM portal
+
+A small web page that shows every Terraform-managed VM in NetBox in one table, for people who do not want to open NetBox. It runs on your own machine. It only reads NetBox, and it never creates, changes or deletes a VM.
+
+The portal is a Go program: `cmd/portal/main.go`, with the code in `internal/netbox` (reads the VMs), `internal/github` (finds and opens issues) and `internal/portal` (the pages, with the HTML templates and the CSS). It uses only the Go standard library, so there is nothing to install besides Go itself.
+
+### 14.1 Start it
+
+```sh
+go version                                                 # once: Go must be installed (https://go.dev/doc/install)
+export NETBOX_URL='https://netbox.example.org'
+export NETBOX_TOKEN='...'                                  # read-only is enough
+export GITHUB_REPOSITORY='owner/repo'                      # this repository: for the issue links
+export GITHUB_TOKEN="$(gh auth token)"                     # optional: for "Request delete"
+make portal                                                # or: go run ./cmd/portal
+```
+
+Then open `http://127.0.0.1:8080/`. Ctrl+C stops it. Another port: `make portal PORTAL_ARGS="--port 9000"`. All options: `go run ./cmd/portal --help`.
+
+Start it in the repository root: it reads the VLANs and their NetBox prefixes from `scripts/vm_request_config.json`. From another directory, or for a program built with `go build -o portal ./cmd/portal`, give the path with `--config`. The templates and the CSS are inside the program.
+
+| Variable | Needed | Used for |
+|---|---|---|
+| `NETBOX_URL`, `NETBOX_TOKEN` | Yes | Reading the VMs. A read-only token is enough: the portal never writes to NetBox |
+| `GITHUB_REPOSITORY` | For the issue links and **Request delete** | `owner/repo` of this repository |
+| `GITHUB_TOKEN` | For **Request delete** | A token that may open issues and create labels in the repository (`issues: write`). Without it the portal works, and the button says **Request delete is off** |
+| `GITHUB_SERVER_URL`, `GITHUB_API_URL` | No | GitHub Enterprise only. Default `https://github.com` and `https://api.github.com` |
+
+The tokens and the NetBox address are never shown and never logged: not on a page, not in an error, not in the terminal. An error shows `***` in their place. The portal writes no request log. `GITHUB_REPOSITORY` is not a secret: it is part of every issue link on the pages.
+
+NetBox gets 15 seconds to answer and GitHub 30; after that the page shows `timed out`. Both tokens are only ever sent to the address that is set: a "next page" link that points to another host is not followed.
+
+### 14.2 What it shows
+
+One row per VM with `managed_by = terraform`, soonest expiry first: name, owner, IP, CPU, RAM, disk, VLAN, created date, expiry date, days left, and a link to the request issue. Click a name for the VM's page with all its details, NetBox custom fields included.
+
+| Row | Means |
+|---|---|
+| Green | More than 7 days left |
+| Yellow | 7 days or fewer (the owner gets the warning comment in this window, [section 7.1](#71-the-warning-before-a-vm-expires)) |
+| Red | Expired. A VM that expires today is not expired yet, as in the daily expiry issue |
+| Grey | `expires_at` in NetBox is empty or not a date. Fix it in NetBox |
+
+The **Days left** column says the same in words. Filters: **Owner** (the `requester` in NetBox) and **Expired only**. The page reads NetBox again on every load, so it is always current.
+
+### 14.3 Request delete
+
+On an expired VM, in the table and on its page, **Request delete** opens a GitHub issue with the label `vm-delete`. The issue names the VM, its NetBox ID, owner, IP, expiry date and request issue, and asks NOC to remove it.
+
+- **It deletes nothing.** NOC removes the VM as in [section 9](#9-remove-an-expired-vm-terraform-destroy), then closes the issue. If the VM must stay, the owner extends it ([section 8](#8-extend-a-vm)) and the issue is closed.
+- **One request per VM.** While a `vm-delete` issue for the VM is open, the button is replaced by a link to it, and a second click opens nothing new.
+- Only an expired VM can get a request. The issue is opened by the owner of `GITHUB_TOKEN`.
+
+### 14.4 Safety
+
+- It listens on `127.0.0.1` only, so only your machine can open it. It has **no login**. With `--host 0.0.0.0` anyone who can reach the port sees every VM and can open delete requests: it prints a warning then. Do not do that without a login in front of it.
+- It answers only to `127.0.0.1`, `localhost` and the `--host` name. A web page elsewhere cannot read it through a DNS name that points to `127.0.0.1`. An IPv6 `--host` is refused.
+- **Request delete** works only from the portal's own page (each start makes a new hidden form token), so a page on another site cannot press it for you. There is no JavaScript.
+- It is one Go program with Go's own web server (`net/http`), without TLS and without a login. It has no debug pages. That is fine for one person on one machine, not for a shared server.
+
+| If you see | Do this |
+|---|---|
+| `error: NETBOX_URL and NETBOX_TOKEN must be set` | Export both, then start it again |
+| `error: config scripts/vm_request_config.json: ... no such file or directory` | Start it in the repository root, or give the file with `--config` |
+| **NetBox could not be read or written: ... connection refused** or `timed out` | NetBox is down or not reachable from your machine (VPN?). See [A NetBox outage](#a-netbox-outage) |
+| **NetBox could not be read or written: ... HTTP 403** | The token is wrong, expired, or may not read VMs |
+| **GitHub could not be read or written: ... HTTP 403** or `401` | `GITHUB_TOKEN` may not open issues in `GITHUB_REPOSITORY`. Nothing was opened |
+| **This address is not allowed** | Open it as `http://127.0.0.1:8080/` or `http://localhost:8080/` |
+
+## 15. Secret scanning (gitleaks)
+
+Tokens must never be in git: not the Proxmox token, not a NetBox token, not the Slack webhook URL. [gitleaks](https://github.com/gitleaks/gitleaks) looks for them in three places, each time with the rules of `.gitleaks.toml`:
+
+| Where | When | What it scans |
+|---|---|---|
+| The pre-commit hook (`.pre-commit-config.yaml`) | Before every `git commit` on your machine, once you installed it | What is staged for the commit. A secret that is stopped here never gets into the history |
+| `make secrets`, the last step of `make check` | When you run it | The working tree (tracked files, and new files that git does not ignore) and the full git history |
+| The `gitleaks` job of the `terraform` workflow | Every pull request and every push to `main` | The full git history, every branch and tag. Any finding fails the job |
+
+A found secret is never printed: the output names the rule, the file, the line and the commit.
+
+### 15.1 Set it up
+
+```sh
+brew install gitleaks        # or download a release: https://github.com/gitleaks/gitleaks/releases
+pip install pre-commit       # or: brew install pre-commit
+pre-commit install           # once per clone: adds the git hook
+make secrets                 # the working tree and the full history, now
+```
+
+`pre-commit` builds its own gitleaks (it needs Go for that), at the same version as CI. `make secrets` uses the `gitleaks` on your `PATH`; without one it prints how to install it and is skipped. It needs gitleaks 8.25 or newer.
+
+Files that git ignores are not scanned by `make secrets`: `terraform/terraform.tfvars` and `terraform/backend.hcl` hold your real settings on purpose, and git never commits them.
+
+### 15.2 What it looks for
+
+All of gitleaks' own rules (GitHub tokens, AWS keys, private keys and many more), and four rules for the systems this repository talks to:
+
+| Rule | Finds | Example of the shape (not a real value) |
+|---|---|---|
+| `proxmox-api-token` | A Proxmox API token | `user@realm!tokenid=<UUID>` |
+| `netbox-v1-token` | A NetBox v1 token: 40 hex characters that come after the word `netbox` or `token` on the same line | `NETBOX_TOKEN=<40 hex characters>` |
+| `netbox-v2-token` | A NetBox v2 token (NetBox 4.5 and newer) | `nbt_<key>.<secret>` |
+| `slack-incoming-webhook` | A Slack webhook URL, or its path alone | `https://hooks.slack.com/services/T.../B.../...` |
+
+A git commit SHA is 40 hex characters too, and every action in the workflows is pinned to one. That is why the NetBox v1 rule wants the word `netbox` or `token` before the value. A v1 token on a line of its own is not found by this rule: do not rely on the scan alone.
+
+The made-up tokens of the example files and the tests are in the allowlists of `.gitleaks.toml`. Each allowlist names one file by its full path and the exact values in it. The same value in another file is reported, and so is any other value in that file. `scripts/tests/test_secret_scan.py` checks this with the real gitleaks.
+
+### 15.3 If gitleaks finds something
+
+First decide what it is. The output names the file and the line; open it.
+
+**A made-up value** (a placeholder in an example, a token of a test):
+
+1. Best: change it so that it does not look like a token, or build it when the test runs, as `scripts/tests/test_secret_scan.py` does.
+2. If it must look real (an example that shows the format): add it to `.gitleaks.toml`, as its own `[[allowlists]]` table with `targetRules`, `condition = "AND"`, the full path of the one file, and the full value. Say in the pull request why it is not a secret. Never allowlist a folder or a pattern: the test fails on both.
+
+**A real secret.** Do these in this order. Do not start with the history.
+
+1. **Rotate it first.** A secret that was pushed is known: to everyone with access to the repository, to every clone and fork, and to the CI logs. Removing it from git later does not make it secret again. So make the old value useless, now:
+
+   | Secret | How to rotate it |
+   |---|---|
+   | Proxmox API token | Proxmox: **Datacenter → Permissions → API Tokens**. Remove the token, then add a new one for the same user with the same privileges |
+   | NetBox token | NetBox: **Admin → API Tokens**. Delete the token, then create a new one for the same user |
+   | Slack webhook URL | Slack: the app's **Incoming Webhooks** page. Remove the webhook, then add a new one for the same channel |
+   | GitHub token | GitHub: **Settings → Developer settings**. Revoke it, then create a new one. GitHub revokes its own token formats by itself when it sees them in a public repository, but do not wait for that |
+   | Anything else (SSH private key, state store keys) | Replace it where it was created, and remove the old one there |
+
+2. **Put the new value where the old one was used**, never into a file that git tracks: `gh secret set NAME` for the workflows (see [Repository secrets and variables](#repository-secrets-and-variables)), and your own `terraform/terraform.tfvars`. Then check that everything works again: [section 4.3](#43-check-the-setup).
+3. **Look for misuse** between the day the secret got into git and the rotation: the NetBox change log, the Proxmox task log, the Slack channel. Tell the team what was exposed and for how long.
+4. **Only then remove it from git.**
+   - **It was never pushed** (the pre-commit hook or `make secrets` found it on your machine): take it out of the file. If it is in a local commit, undo that commit with `git reset --soft HEAD~1` and commit again without it. Run `make secrets` again. If the commit never left your machine, the secret was not exposed, and step 1 is not needed. If you are not sure, rotate.
+   - **It was pushed**: the history must be rewritten, on every branch and tag that holds it. Agree on a time with the team first, because everyone must clone again afterwards.
+
+     ```sh
+     pip install git-filter-repo                      # or: brew install git-filter-repo
+     git clone https://github.com/OWNER/REPO.git rewrite && cd rewrite
+     # replacements.txt, outside the clone: one line per secret, "the-old-secret==>REMOVED"
+     git filter-repo --replace-text ../replacements.txt
+     make secrets                                     # must find nothing in the history now
+     git remote add origin https://github.com/OWNER/REPO.git
+     git push --force --all && git push --force --tags
+     ```
+
+     If `main` is protected, a repository admin must allow the force push for that moment. Afterwards: delete `replacements.txt`; everyone deletes their old clone and clones again (an old clone that is pushed brings the secret back); open pull requests are rebased onto the new history. GitHub keeps the old commits reachable by their SHA for some time, and forks keep them too: ask GitHub Support to remove the cached commits, and ask the owners of forks to delete them. This is why step 1 comes first: you can never be sure that every copy is gone.
+5. **Check:** the `gitleaks` job passes on `main`, and `make secrets` finds nothing in a fresh clone.
+
+Never make the finding go away without removing the secret: no allowlist entry for a real value, no `.gitleaksignore` file, no `gitleaks:allow` comment, no `git commit --no-verify`.
+
+### 15.4 Update gitleaks
+
+The version is in two places, and `scripts/tests/test_secret_scan.py` checks that they are the same:
+
+- `.github/workflows/terraform.yml`: `GITLEAKS_VERSION`, and `GITLEAKS_SHA256` from the `linux_x64` line of `gitleaks_<version>_checksums.txt` of the new release.
+- `.pre-commit-config.yaml`: `rev` is the commit of the version's tag, with the version in the comment. `pre-commit autoupdate --freeze` writes both.
+
+A new version can have new rules that report a made-up value of the tests. Run `make secrets`, then see [section 15.3](#153-if-gitleaks-finds-something).
+
+| If you see | Do this |
+|---|---|
+| `gitleaks: SKIPPED, gitleaks is not installed` | Install it ([section 15.1](#151-set-it-up)). CI still scans every pull request |
+| `gitleaks: SECRETS FOUND in ...` | [Section 15.3](#153-if-gitleaks-finds-something) |
+| `error: this is a shallow clone, so the git history is not complete` | `git fetch --unshallow`, then run it again |
+| `error: gitleaks dir stopped with exit code 1`, with `Failed to load config` above it | `.gitleaks.toml` is not valid, or your gitleaks is older than 8.25. Fix the file or update gitleaks |
+| The `Install gitleaks` step in CI fails at `sha256sum` | The downloaded release file is not the one that was pinned. Do not change the sha256 to make it pass: compare it with the release's checksums file first |
+| The pre-commit hook stops a commit | It found a secret in what you staged. Take it out and commit again. It never left your machine |
 
 ---
 
@@ -810,6 +1013,7 @@ Notes:
 | `vm-resize` | You, once (`gh label create vm-resize`) | Added by the **VM resize** issue form. Only these issues are resized |
 | `resize-approved` | You, once (`gh label create resize-approved`) | A senior approved the resize. Adding it starts the `vm-resize` workflow |
 | `vm-drift` | The `drift-check` workflow, on its first report | The one weekly drift report |
+| `vm-delete` | The VM portal, on its first delete request | Someone asks NOC to remove an expired VM ([section 14](#14-the-vm-portal)). Nothing reacts to it automatically |
 
 ## All workflows
 
@@ -821,7 +1025,7 @@ Notes:
 | `.github/workflows/drift-check.yml` | `drift-check` | Every Monday 07:00 UTC, or by hand | Compares NetBox and Proxmox (read-only), keeps one `vm-drift` issue, optional Slack alert when the list changes |
 | `.github/workflows/vm-resize.yml` | `vm-resize` | The `resize-approved` label added to a `vm-resize` issue | Checks the approver, the VM in NetBox and the new size, writes `terraform.tfvars`, comments the plan on the issue |
 | `.github/workflows/terraform-plan.yml` | `terraform-plan` | Every pull request | Plans the example request, keeps one plan comment on the PR |
-| `.github/workflows/terraform.yml` | `terraform` | Every pull request, and pushes to `main` that change Terraform, scripts, docs or workflows | `terraform fmt`, `validate`, `test`, and all script tests. On pull requests also `make check` ([section 13](#13-run-every-check-make-check)) |
+| `.github/workflows/terraform.yml` | `terraform` | Every pull request and every push to `main` | `terraform fmt`, `validate`, `test`, all script tests, the VM portal's Go checks, and the secret scan of the full git history ([section 15](#15-secret-scanning-gitleaks)). On pull requests also `make check` ([section 13](#13-run-every-check-make-check)) |
 
 ## Known limits
 

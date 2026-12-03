@@ -38,7 +38,6 @@ import datetime as dt
 import ipaddress
 import json
 import os
-import re
 import sys
 import urllib.parse
 from pathlib import Path
@@ -71,6 +70,7 @@ EXIT_REFUSED = 2
 # NetBox
 ###############################################################################
 
+
 class NetBox(nbx.NetBox):
     def vms_by_name(self, name: str) -> list[dict]:
         query = urllib.parse.urlencode({"name": name, "limit": 100})
@@ -89,8 +89,10 @@ def find_vm(nb: NetBox, name: str) -> dict:
         raise Refused(f"there is no VM named {cell(name)} in NetBox")
     managed = [v for v in vms if (v.get("custom_fields") or {}).get("managed_by") == "terraform"]
     if not managed:
-        raise Refused(f"the VM {cell(name)} is not managed by Terraform (NetBox custom field "
-                      "`managed_by` is not `terraform`), so it cannot be resized with this workflow")
+        raise Refused(
+            f"the VM {cell(name)} is not managed by Terraform (NetBox custom field "
+            "`managed_by` is not `terraform`), so it cannot be resized with this workflow"
+        )
     if len(managed) > 1:
         raise Refused(f"NetBox has {len(managed)} Terraform-managed VMs named {cell(name)}. NOC must check NetBox")
     return managed[0]
@@ -108,11 +110,13 @@ def whole(value) -> int | None:
 def vlan_of(vm: dict, config: dict) -> int:
     """The VLAN whose prefix holds the VM's primary IPv4 address."""
     address = ((vm.get("primary_ip4") or vm.get("primary_ip") or {}) or {}).get("address")
+    no_address = "the VM has no primary IPv4 address in NetBox, so its VLAN is not known. NOC must check NetBox"
+    if address is None:
+        raise Refused(no_address)
     try:
         ip = ipaddress.ip_interface(address).ip
     except ValueError:
-        raise Refused(f"the VM has no primary IPv4 address in NetBox, so its VLAN is not known. "
-                      "NOC must check NetBox") from None
+        raise Refused(no_address) from None
     for vlan, info in sorted(config["vlans"].items()):
         if ip in ipaddress.ip_network(info["netbox_prefix"], strict=False):
             return vlan
@@ -122,6 +126,7 @@ def vlan_of(vm: dict, config: dict) -> int:
 ###############################################################################
 # The checks
 ###############################################################################
+
 
 def parse_request(body: str) -> dict:
     try:
@@ -166,9 +171,11 @@ def current_sizes(vm: dict) -> dict:
 def check_change(new: dict, now: dict) -> None:
     new_disk_mb = new["disk_gb"] * 1024
     if new_disk_mb < now["disk_mb"]:
-        raise Refused(f"the disk cannot shrink: {new['disk_gb']} GiB is smaller than the "
-                      f"{now['disk_mb'] / 1024:g} GiB it has now. Proxmox can only grow a disk. "
-                      f"Ask for {now['disk_mb'] / 1024:g} GiB or more")
+        raise Refused(
+            f"the disk cannot shrink: {new['disk_gb']} GiB is smaller than the "
+            f"{now['disk_mb'] / 1024:g} GiB it has now. Proxmox can only grow a disk. "
+            f"Ask for {now['disk_mb'] / 1024:g} GiB or more"
+        )
     if (new["cpu"], new["ram_gb"] * 1024, new_disk_mb) == (now["cpu"], now["ram_mb"], now["disk_mb"]):
         raise Refused("the new size is the same as the size the VM has now, so there is nothing to change")
 
@@ -180,14 +187,26 @@ def build_tfvars(vm: dict, sizes: dict, config: dict, today: dt.date) -> tuple[d
     if expires is None:
         raise Refused("the VM has no valid `expires_at` in NetBox. NOC must fix it")
     if expires <= today:
-        raise Refused(f"the VM expires on {expires}, which is not after today ({today}). "
-                      "Extend it first (`/extend <days>` on its request issue), then ask again")
-    raw = {"name": vm.get("name"), **sizes, "vlan": vlan_of(vm, config), "owner": cf.get("requester"),
-           "reason": cf.get("purpose"), "expires_at": expires.isoformat(), "ticket": cf.get("ticket")}
+        raise Refused(
+            f"the VM expires on {expires}, which is not after today ({today}). "
+            "Extend it first (`/extend <days>` on its request issue), then ask again"
+        )
+    raw = {
+        "name": vm.get("name"),
+        **sizes,
+        "vlan": vlan_of(vm, config),
+        "owner": cf.get("requester"),
+        "reason": cf.get("purpose"),
+        "expires_at": expires.isoformat(),
+        "ticket": cf.get("ticket"),
+    }
     clean, errors = req.check_request(raw, config, today)
     if errors:
-        raise Refused("the VM's NetBox record has values Terraform would not accept:\n"
-                      + "\n".join(f"- {cell(e)}" for e in errors) + "\n\nNOC must fix NetBox")
+        raise Refused(
+            "the VM's NetBox record has values Terraform would not accept:\n"
+            + "\n".join(f"- {cell(e)}" for e in errors)
+            + "\n\nNOC must fix NetBox"
+        )
     # Keep created_at, so NetBox keeps it too, if expires_at is still within
     # Terraform's 90 days of it. After an extension it may not be: then the
     # 90 days start today, like a new approval.
@@ -195,8 +214,10 @@ def build_tfvars(vm: dict, sizes: dict, config: dict, today: dt.date) -> tuple[d
     created = nbx.parse_date(cf.get("created_at"))
     base = created if created is not None and 1 <= (expires - created).days <= req.MAX_TTL_DAYS else today
     if base != created:
-        notes.append(f"`created_at` changes from {created or 'nothing'} to {today}, because `expires_at` "
-                     f"({expires}) is more than {req.MAX_TTL_DAYS} days after it. `expires_at` stays the same.")
+        notes.append(
+            f"`created_at` changes from {created or 'nothing'} to {today}, because `expires_at` "
+            f"({expires}) is more than {req.MAX_TTL_DAYS} days after it. `expires_at` stays the same."
+        )
     return req.tfvars_values(clean, config, base), notes
 
 
@@ -204,13 +225,18 @@ def build_tfvars(vm: dict, sizes: dict, config: dict, today: dt.date) -> tuple[d
 # The comment text
 ###############################################################################
 
-def render_about(vm: dict, now: dict, sizes: dict, reason: str, values: dict, notes: list[str],
-                 number: int, sender: str) -> str:
+
+def render_about(
+    vm: dict, now: dict, sizes: dict, reason: str, values: dict, notes: list[str], number: int, sender: str
+) -> str:
     def gib(mb):
         return "—" if mb is None else f"{mb / 1024:g}"
-    rows = [("CPU cores", "—" if now["cpu"] is None else now["cpu"], sizes["cpu"]),
-            ("RAM (GiB)", gib(now["ram_mb"]), sizes["ram_gb"]),
-            ("Disk (GiB)", gib(now["disk_mb"]), sizes["disk_gb"])]
+
+    rows = [
+        ("CPU cores", "—" if now["cpu"] is None else now["cpu"], sizes["cpu"]),
+        ("RAM (GiB)", gib(now["ram_mb"]), sizes["ram_gb"]),
+        ("Disk (GiB)", gib(now["disk_mb"]), sizes["disk_gb"]),
+    ]
     lines = [
         f"**Resize of {cell(values['vm_name'])}**, approved by @{sender}. "
         f"NetBox VM ID {cell(vm.get('id'))}, ticket {cell(values['ticket'])}, owner {cell(values['requester'])}.",
@@ -234,25 +260,28 @@ def render_refusal(reason: str) -> str:
     reason = reason.strip()
     if "\n" not in reason and not reason.endswith("."):
         reason += "."
-    return (f"The resize was **refused**: {reason}\n\n"
-            "Nothing was planned or changed. Fix the issue if needed, then a senior adds the "
-            f"`{APPROVED_LABEL}` label again.\n")
+    return (
+        f"The resize was **refused**: {reason}\n\n"
+        "Nothing was planned or changed. Fix the issue if needed, then a senior adds the "
+        f"`{APPROVED_LABEL}` label again.\n"
+    )
 
 
 ###############################################################################
 # The run
 ###############################################################################
 
-def resize(event: dict, nb: NetBox | None, approvers: str | None, config: dict,
-           today: dt.date) -> tuple[dict, str]:
+
+def resize(event: dict, nb: NetBox | None, approvers: str | None, config: dict, today: dt.date) -> tuple[dict, str]:
     """Return (tfvars values, about text), or raise Refused."""
     issue = event["issue"]
     labels = {lb.get("name") for lb in issue.get("labels") or []}
     if REQUEST_LABEL not in labels or "pull_request" in issue:
         raise Refused(f"this is not a `{REQUEST_LABEL}` issue")
     sender = event["sender"]["login"]
-    check_approver(sender, issue["user"]["login"], approvers,
-                   "a resize cannot be approved by the person who asked for it")
+    check_approver(
+        sender, issue["user"]["login"], approvers, "a resize cannot be approved by the person who asked for it"
+    )
     raw = parse_request(issue.get("body") or "")
     name = raw.get("name")
     if not isinstance(name, str) or not req.NAME_RE.fullmatch(name.strip()):
@@ -260,8 +289,10 @@ def resize(event: dict, nb: NetBox | None, approvers: str | None, config: dict,
     name = name.strip()
     sizes, reason = check_sizes(raw)
     if nb is None:
-        raise Refused("the repository secrets NETBOX_URL and NETBOX_TOKEN are not both set, "
-                      "so the VM cannot be looked up in NetBox yet")
+        raise Refused(
+            "the repository secrets NETBOX_URL and NETBOX_TOKEN are not both set, "
+            "so the VM cannot be looked up in NetBox yet"
+        )
     vm = find_vm(nb, name)
     now = current_sizes(vm)
     check_change(sizes, now)
@@ -273,11 +304,11 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("event", type=Path, help="the GitHub issues event ($GITHUB_EVENT_PATH)")
     p.add_argument("-o", "--output", type=Path, required=True, help="where to write terraform.tfvars")
-    p.add_argument("--about", type=Path, required=True,
-                   help="where to write the markdown for the plan comment")
+    p.add_argument("--about", type=Path, required=True, help="where to write the markdown for the plan comment")
     p.add_argument("--config", type=Path, default=req.DEFAULT_CONFIG)
-    p.add_argument("--today", type=dt.date.fromisoformat, default=None,
-                   help="override today's date (YYYY-MM-DD), for testing")
+    p.add_argument(
+        "--today", type=dt.date.fromisoformat, default=None, help="override today's date (YYYY-MM-DD), for testing"
+    )
     args = p.parse_args(argv)
 
     token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
@@ -287,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         event = json.loads(args.event.read_text(encoding="utf-8"))
         number = int(event["issue"]["number"])
-        event["issue"]["user"]["login"], event["sender"]["login"]  # noqa: B018 - must exist
+        event["issue"]["user"]["login"], event["sender"]["login"]  # both must exist
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"error: {args.event}: not a GitHub issues event: {e}", file=sys.stderr)
         return EXIT_ERROR
@@ -315,19 +346,25 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_REFUSED
         except nbx.NetBoxError as e:
             print(f"error: {e}", file=sys.stderr)
-            gh.comment(number, "The resize **failed**: NetBox could not be read. Nothing was planned or "
-                               f"changed. When NetBox works again, a senior adds the `{APPROVED_LABEL}` label again.\n")
+            gh.comment(
+                number,
+                "The resize **failed**: NetBox could not be read. Nothing was planned or "
+                f"changed. When NetBox works again, a senior adds the `{APPROVED_LABEL}` label again.\n",
+            )
             gh.remove_label(number, APPROVED_LABEL)
             return EXIT_ERROR
     except GitHubError as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_ERROR
 
-    args.output.write_text(req.render_tfvars(values, f"issue #{number} and NetBox", "scripts/vm_resize.py"),
-                           encoding="utf-8")
+    args.output.write_text(
+        req.render_tfvars(values, f"issue #{number} and NetBox", "scripts/vm_resize.py"), encoding="utf-8"
+    )
     args.about.write_text(about, encoding="utf-8")
-    print(f"Resize of {values['vm_name']} is valid: {values['cpu_cores']} CPU, "
-          f"{values['memory_mb'] // 1024} GiB RAM, {values['disk_gb']} GiB disk.")
+    print(
+        f"Resize of {values['vm_name']} is valid: {values['cpu_cores']} CPU, "
+        f"{values['memory_mb'] // 1024} GiB RAM, {values['disk_gb']} GiB disk."
+    )
     print(f"State key: {req.state_key(values['vm_name'])}")
     return EXIT_OK
 

@@ -14,17 +14,20 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import expiry_warning as script  # noqa: E402
-from fakes import GH_TOKEN, NB_TOKEN, FakeGitHub, FakeNetBox, ServerCase, nb_vm  # noqa: E402
+import expiry_warning as script
+from fakes import GH_TOKEN, NB_TOKEN, FakeGitHub, FakeNetBox, ServerCase, nb_vm
 
 try:
     import yaml
+
+    HAVE_YAML = True
 except ImportError:  # pragma: no cover
-    yaml = None
+    HAVE_YAML = False
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "vm-expiry.yml"
@@ -41,13 +44,19 @@ def run(*args):
 class Find(unittest.TestCase):
     def test_window_is_today_to_seven_days_inclusive(self):
         today = dt.date(2026, 12, 1)
-        vms = [nb_vm(1, "dev-yesterday", "2026-11-30"), nb_vm(2, "dev-today", "2026-12-01"),
-               nb_vm(3, "dev-seven", "2026-12-08"), nb_vm(4, "dev-eight", "2026-12-09"),
-               nb_vm(5, "dev-three", "2026-12-04T00:00:00Z"), nb_vm(6, "dev-bad", "soon"),
-               nb_vm(7, "hand-built", "2026-12-02", managed_by=None)]
+        vms = [
+            nb_vm(1, "dev-yesterday", "2026-11-30"),
+            nb_vm(2, "dev-today", "2026-12-01"),
+            nb_vm(3, "dev-seven", "2026-12-08"),
+            nb_vm(4, "dev-eight", "2026-12-09"),
+            nb_vm(5, "dev-three", "2026-12-04T00:00:00Z"),
+            nb_vm(6, "dev-bad", "soon"),
+            nb_vm(7, "hand-built", "2026-12-02", managed_by=None),
+        ]
         rows, invalid = script.find_expiring(vms, today, 7)
-        self.assertEqual([(r["name"], r["days_left"]) for r in rows],
-                         [("dev-today", 0), ("dev-three", 3), ("dev-seven", 7)])
+        self.assertEqual(
+            [(r["name"], r["days_left"]) for r in rows], [("dev-today", 0), ("dev-three", 3), ("dev-seven", 7)]
+        )
         self.assertEqual(rows[0]["ticket"], "GH-2")
         self.assertEqual([v["name"] for v in invalid], ["dev-bad"])
 
@@ -64,14 +73,31 @@ class FindFromNetBox(ServerCase):
         self.assertEqual(code, script.EXIT_OK, err)
         report = json.loads(out)
         self.assertEqual(report["today"], TODAY)
-        self.assertEqual(report["expiring"], [{"id": 1, "name": "dev-a", "expires_at": "2026-12-05",
-                                               "days_left": 4, "ticket": "GH-1"}])
+        self.assertEqual(
+            report["expiring"],
+            [{"id": 1, "name": "dev-a", "expires_at": "2026-12-05", "days_left": 4, "ticket": "GH-1"}],
+        )
         self.assertTrue(all(r["method"] == "GET" for r in FakeNetBox.requests))
         self.assertTrue(all(r["auth"] == f"Token {NB_TOKEN}" for r in FakeNetBox.requests))
 
     def test_days_option(self):
         FakeNetBox.vms = [nb_vm(1, "dev-a", "2026-12-05")]
         self.assertEqual(json.loads(run("find", "--today", TODAY, "--days", "3")[1])["expiring"], [])
+
+    def test_invalid_expiry_date_is_warned_about_and_left_out(self):
+        FakeNetBox.vms = [nb_vm(1, "dev-a", "2026-12-05"), nb_vm(2, "dev-bad", "soon")]
+        code, out, err = run("find", "--today", TODAY)
+        self.assertEqual(code, script.EXIT_OK)
+        self.assertEqual([r["name"] for r in json.loads(out)["expiring"]], ["dev-a"])
+        self.assertEqual(err.strip(), "warning: VM 'dev-bad' (id 2) has an invalid expires_at")
+
+    def test_negative_days_is_refused_before_netbox_is_read(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            script.main(["find", "--days", "-1"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("--days must be 0 or more", err.getvalue())
+        self.assertEqual(FakeNetBox.requests, [])
 
     def test_netbox_error(self):
         FakeNetBox.fail_with = 403
@@ -94,8 +120,13 @@ class Post(ServerCase):
 
     @staticmethod
     def row(id_=42, name="dev-kafka-test", expires_at="2026-12-08", days_left=7, ticket=None):
-        return {"id": id_, "name": name, "expires_at": expires_at, "days_left": days_left,
-                "ticket": ticket or f"GH-{id_}"}
+        return {
+            "id": id_,
+            "name": name,
+            "expires_at": expires_at,
+            "days_left": days_left,
+            "ticket": ticket or f"GH-{id_}",
+        }
 
     def test_mentions_the_owner_and_says_how_many_days(self):
         FakeGitHub.add_issue(42, author="alice")
@@ -158,14 +189,18 @@ class Post(ServerCase):
     def test_skips_vms_without_a_request_issue(self):
         FakeGitHub.add_issue(5, labels=("bug",))
         FakeGitHub.add_issue(6, pr=True)
-        code, out, _ = self.post(self.row(1, "dev-a", ticket="SUPPORT-1234"), self.row(5, "dev-b"),
-                                 self.row(6, "dev-c"))
+        code, out, _ = self.post(
+            self.row(1, "dev-a", ticket="SUPPORT-1234"), self.row(5, "dev-b"), self.row(6, "dev-c")
+        )
         self.assertEqual(code, script.EXIT_OK)
-        self.assertEqual(out.splitlines(), [
-            "skipped dev-a: ticket 'SUPPORT-1234' is not GH-<issue number>",
-            "skipped dev-b: #5 is not a vm-request issue",
-            "skipped dev-c: #6 is not a vm-request issue",
-        ])
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "skipped dev-a: ticket 'SUPPORT-1234' is not GH-<issue number>",
+                "skipped dev-b: #5 is not a vm-request issue",
+                "skipped dev-c: #6 is not a vm-request issue",
+            ],
+        )
         self.assertEqual(FakeGitHub.writes(), [])
 
     def test_vm_name_cannot_inject_markdown_or_mentions(self):
@@ -193,8 +228,12 @@ class Post(ServerCase):
 
     def test_bad_report_posts_nothing(self):
         FakeGitHub.add_issue(42)
-        for bad in ("{x", "[]", json.dumps({"expiring": "no"}),
-                    json.dumps({"expiring": [{"name": "dev-a", "id": 1, "expires_at": "x", "days_left": 1}]})):
+        for bad in (
+            "{x",
+            "[]",
+            json.dumps({"expiring": "no"}),
+            json.dumps({"expiring": [{"name": "dev-a", "id": 1, "expires_at": "x", "days_left": 1}]}),
+        ):
             with self.subTest(bad=bad):
                 path = self.tmp / "bad.json"
                 path.write_text(bad)
@@ -236,8 +275,12 @@ class EndToEnd(ServerCase):
         self.assertEqual(FakeNetBox.writes(), [])
 
 
-@unittest.skipIf(yaml is None, "PyYAML not installed")
+@unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
+    # Set in setUpClass.
+    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
+    steps: dict[str, dict[str, Any]]
+
     @classmethod
     def setUpClass(cls):
         cls.wf = yaml.safe_load(WORKFLOW.read_text())
@@ -246,8 +289,9 @@ class Workflow(unittest.TestCase):
     def test_find_gets_only_netbox_and_post_only_github(self):
         find = self.steps["Find VMs that expire within 7 days"]
         self.assertIn("scripts/expiry_warning.py find --days 7 > out/expiring.json", find["run"])
-        self.assertEqual(find["env"], {"NETBOX_URL": "${{ secrets.NETBOX_URL }}",
-                                       "NETBOX_TOKEN": "${{ secrets.NETBOX_TOKEN }}"})
+        self.assertEqual(
+            find["env"], {"NETBOX_URL": "${{ secrets.NETBOX_URL }}", "NETBOX_TOKEN": "${{ secrets.NETBOX_TOKEN }}"}
+        )
         post = self.steps["Warn the owners on their request issues"]
         self.assertIn("scripts/expiry_warning.py post out/expiring.json", post["run"])
         self.assertIn("set -o pipefail", post["run"])
@@ -255,10 +299,12 @@ class Workflow(unittest.TestCase):
 
     def test_runs_after_the_report_in_the_same_daily_job(self):
         names = list(self.steps)
-        self.assertLess(names.index("Open, update or close the report issue"),
-                        names.index("Find VMs that expire within 7 days"))
-        self.assertLess(names.index("Find VMs that expire within 7 days"),
-                        names.index("Warn the owners on their request issues"))
+        self.assertLess(
+            names.index("Open, update or close the report issue"), names.index("Find VMs that expire within 7 days")
+        )
+        self.assertLess(
+            names.index("Find VMs that expire within 7 days"), names.index("Warn the owners on their request issues")
+        )
 
 
 if __name__ == "__main__":

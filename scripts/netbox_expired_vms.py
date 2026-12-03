@@ -191,20 +191,29 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     if args.json:
-        print(json.dumps({"mode": mode, "today": today.isoformat(), "expired": rows,
-                          "changed": changed, "failed": failed}, indent=2))
+        print(
+            json.dumps(
+                {"mode": mode, "today": today.isoformat(), "expired": rows, "changed": changed, "failed": failed},
+                indent=2,
+            )
+        )
     else:
         print(f"[{mode}] {len(rows)} expired VM(s) as of {today.isoformat()}")
         for r in rows:
             action = ""
             if args.execute:
-                action = " -> FAILED" if r["id"] in failed else (
-                    f" -> {DECOMMISSION_STATUS}" if r["id"] in changed else " (already marked)")
+                action = (
+                    " -> FAILED"
+                    if r["id"] in failed
+                    else (f" -> {DECOMMISSION_STATUS}" if r["id"] in changed else " (already marked)")
+                )
             elif r["status"] != DECOMMISSION_STATUS:
                 action = f" (would set {DECOMMISSION_STATUS})"
-            print(f"  {r['name']}  id={r['id']}  expires_at={r['expires_at']}  "
-                  f"overdue={r['days_overdue']}d  requester={r['requester']}  "
-                  f"status={r['status']}{action}")
+            print(
+                f"  {r['name']}  id={r['id']}  expires_at={r['expires_at']}  "
+                f"overdue={r['days_overdue']}d  requester={r['requester']}  "
+                f"status={r['status']}{action}"
+            )
         if not args.execute and rows:
             print("Dry-run: nothing was changed. Use --execute to mark them.")
 
