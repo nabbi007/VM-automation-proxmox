@@ -34,10 +34,8 @@ DEPENDABOT = REPO / ".github" / "dependabot.yml"
 
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-# A "uses:" line with a full SHA and the version in a comment.
 PINNED_LINE = re.compile(r"uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+(\.\d+)*\s*$")
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
-# Text that the person who opens an issue or a pull request controls.
 UNTRUSTED = re.compile(r"\bgithub\s*\.\s*(event|head_ref)\b|\bgithub\s*\[")
 
 
@@ -275,7 +273,6 @@ class Dependabot(unittest.TestCase):
         config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
         self.assertEqual(config["version"], 2)
         updates = sorted((entry["package-ecosystem"], entry["directory"]) for entry in config["updates"])
-        # The actions; the Go modules of the VM portal; the scripts' packages and tools.
         self.assertEqual(updates, [("github-actions", "/"), ("gomod", "/"), ("pip", "/scripts")])
         self.assertTrue((REPO / "scripts" / "requirements.txt").is_file())
         self.assertTrue((REPO / "go.mod").is_file())

@@ -1,6 +1,3 @@
-// Package github opens issues in one GitHub repository and finds the open ones.
-//
-// It never closes, edits or deletes an issue.
 package github
 
 import (
@@ -18,7 +15,6 @@ import (
 	"time"
 )
 
-// DefaultTimeout is the longest one request to GitHub may take.
 const DefaultTimeout = 30 * time.Second
 
 const (
@@ -32,8 +28,6 @@ var (
 	nextRE = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 )
 
-// ValidRepo says whether repo looks like owner/repo. "." and ".." are not
-// names: they would point the requests at another path of the API.
 func ValidRepo(repo string) bool {
 	if !repoRE.MatchString(repo) {
 		return false
@@ -42,7 +36,6 @@ func ValidRepo(repo string) bool {
 	return strings.Trim(owner, ".") != "" && strings.Trim(name, ".") != ""
 }
 
-// Issue is the part of a GitHub issue that is used here.
 type Issue struct {
 	Number      int             `json:"number"`
 	Title       string          `json:"title"`
@@ -51,19 +44,17 @@ type Issue struct {
 	PullRequest json.RawMessage `json:"pull_request"`
 }
 
-// Label is a repository label.
 type Label struct {
 	Name        string `json:"name"`
 	Color       string `json:"color"`
 	Description string `json:"description"`
 }
 
-// Error is a request to GitHub that failed. Redact its text before showing it.
 type Error struct {
 	Method string
 	URL    string
-	Status int    // 0 if there was no HTTP answer
-	Detail string // the start of the answer, or why there was none
+	Status int
+	Detail string
 }
 
 func (e *Error) Error() string {
@@ -73,15 +64,12 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s %s -> %s", e.Method, e.URL, e.Detail)
 }
 
-// Client works on the issues of one repository.
 type Client struct {
-	base  string // <api>/repos/<owner>/<repo>
+	base  string
 	token string
 	http  *http.Client
 }
 
-// New returns a client for repo ("owner/repo") on the GitHub API at apiURL.
-// Every request is given up after timeout; 0 means DefaultTimeout.
 func New(apiURL, repo, token string, timeout time.Duration) (*Client, error) {
 	if !ValidRepo(repo) {
 		return nil, errors.New("GITHUB_REPOSITORY must look like owner/repo")
@@ -96,8 +84,6 @@ func New(apiURL, repo, token string, timeout time.Duration) (*Client, error) {
 	}, nil
 }
 
-// OpenIssues finds the open issues with the label whose body starts with
-// marker, oldest first, from all pages. Pull requests are left out.
 func (c *Client) OpenIssues(ctx context.Context, label, marker string) ([]Issue, error) {
 	query := url.Values{
 		"labels":    {label},
@@ -125,7 +111,6 @@ func (c *Client) OpenIssues(ctx context.Context, label, marker string) ([]Issue,
 		next := ""
 		if match := nextRE.FindStringSubmatch(link); match != nil {
 			next = match[1]
-			// The token is only ever sent to the API this client was given.
 			if !sameHost(next, c.base) {
 				return nil, &Error{Method: http.MethodGet, URL: address, Detail: "GitHub answered with a next page on another host"}
 			}
@@ -136,7 +121,6 @@ func (c *Client) OpenIssues(ctx context.Context, label, marker string) ([]Issue,
 	return found, nil
 }
 
-// EnsureLabel creates the label in the repository if it is not there yet.
 func (c *Client) EnsureLabel(ctx context.Context, label Label) error {
 	_, err := c.do(ctx, http.MethodGet, c.base+"/labels/"+url.PathEscape(label.Name), nil, nil)
 	var failed *Error
@@ -147,7 +131,6 @@ func (c *Client) EnsureLabel(ctx context.Context, label Label) error {
 	return err
 }
 
-// CreateIssue opens an issue with the labels.
 func (c *Client) CreateIssue(ctx context.Context, title, body string, labels ...string) (Issue, error) {
 	var issue Issue
 	send := map[string]any{"title": title, "body": body, "labels": labels}
@@ -160,7 +143,6 @@ func (c *Client) CreateIssue(ctx context.Context, title, body string, labels ...
 	return issue, nil
 }
 
-// do sends one request. It returns the Link header of the answer.
 func (c *Client) do(ctx context.Context, method, address string, send, into any) (string, error) {
 	fail := func(status int, detail string) error {
 		return &Error{Method: method, URL: address, Status: status, Detail: detail}
@@ -215,8 +197,6 @@ func timedOut(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
 }
 
-// reason is why a request got no answer, without the address in it:
-// "connection refused", "timed out".
 func reason(err error) string {
 	if timedOut(err) {
 		return "timed out"

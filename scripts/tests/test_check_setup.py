@@ -24,15 +24,13 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # fakes.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_setup as script
 import vm_request
 from fakes import closed_port_url, hang_up, host_port
 
 REPO = Path(__file__).resolve().parents[2]
 
-# Fake tokens that match no generic token pattern, so the tests prove that
-# the script removes these exact values, not just token-shaped text.
 NB_TOKEN = "nb-test-secret-Zq81xv"
 PVE_SECRET = "pve-secret-Kd93mm"
 PVE_TOKEN = f"terraform@pve!ci={PVE_SECRET}"
@@ -69,19 +67,14 @@ netbox_cluster_name = "proxmox-test"
 """
 
 
-###############################################################################
-# Fake NetBox
-###############################################################################
-
-
 class FakeNetBox(BaseHTTPRequestHandler):
     token = NB_TOKEN
     version = "4.1.3"
     prefixes: set = set()
-    deny: set = set()  # paths the token may not read
-    raw: dict = {}  # path -> (status, body bytes, content type)
+    deny: set = set()
+    raw: dict = {}
     slow: float = 0
-    hang_up: set = set()  # paths where the connection is closed without an answer
+    hang_up: set = set()
     requests: list = []
 
     @classmethod
@@ -98,7 +91,7 @@ class FakeNetBox(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # the client gave up (timeout test)
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(body)
 
     def _handle(self):
@@ -132,18 +125,13 @@ class FakeNetBox(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
 
 
-###############################################################################
-# Fake Proxmox
-###############################################################################
-
-
 class FakeProxmox(BaseHTTPRequestHandler):
     token = PVE_TOKEN
     nodes: list = []
     resources: list = []
     storages: dict = {}
     raw: dict = {}
-    hang_up: set = set()  # paths where the connection is closed without an answer
+    hang_up: set = set()
     requests: list = []
 
     @classmethod
@@ -210,13 +198,7 @@ def start(handler, tls_context=None):
     return server, f"{'https' if tls_context else 'http'}://{host}:{port}"
 
 
-###############################################################################
-# Base
-###############################################################################
-
-
 class SetupCase(unittest.TestCase):
-    # Set in setUpClass.
     netbox: ThreadingHTTPServer
     netbox_url: str
     proxmox: ThreadingHTTPServer
@@ -241,7 +223,6 @@ class SetupCase(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.var_file = self.tmp / "terraform.tfvars"
         self.var_file.write_text(VAR_FILE)
-        # The real terraform/terraform.tfvars, if someone has one, must not count.
         patcher = mock.patch.object(script, "DEFAULT_VAR_FILE", self.tmp / "repo-terraform" / "terraform.tfvars")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -275,7 +256,7 @@ class SetupCase(unittest.TestCase):
             code = script.main(["--var-file", str(self.var_file), "--timeout", "5", *args], environ)
         text = out.getvalue()
         for leak in LEAKS:
-            self.assertNotIn(leak, text)  # every test checks this
+            self.assertNotIn(leak, text)
         lines = {}
         for line in text.splitlines():
             parts = line.split(None, 2)
@@ -326,11 +307,6 @@ class SetupCase(unittest.TestCase):
         return server, url
 
 
-###############################################################################
-# Good case
-###############################################################################
-
-
 class GoodSetup(SetupCase):
     def test_everything_ok(self):
         code, lines, text = self.run_check()
@@ -353,7 +329,6 @@ class GoodSetup(SetupCase):
         self.run_check()
         self.only_reads()
         self.assertTrue(FakeNetBox.requests and FakeProxmox.requests)
-        # Only "terraform version", never init/plan/apply.
         self.assertEqual((self.tmp / "terraform.log").read_text().split("\n")[:-1], ["version -json"])
 
     def test_one_line_per_check(self):
@@ -369,14 +344,13 @@ class GoodSetup(SetupCase):
         self.assertNotIn("ZqSecretPart123", text)
 
     def test_values_from_env_and_var_file_order(self):
-        # Like Terraform: the var file wins over TF_VAR_, TF_VAR_ over the default.
         self.var_file.write_text(VAR_FILE.replace('datastore_id        = "local-lvm"\n', ""))
         code, lines, _ = self.run_check({"TF_VAR_template_vm_id": "101", "TF_VAR_datastore_id": "local"})
-        self.assertCheck(lines, "template", "OK", "Template 9000")  # var file over TF_VAR_
-        self.assertCheck(lines, "storage", "FAIL", "Storage local cannot hold VM disks")  # TF_VAR_ over default
+        self.assertCheck(lines, "template", "OK", "Template 9000")
+        self.assertCheck(lines, "storage", "FAIL", "Storage local cannot hold VM disks")
         self.var_file.write_text(VAR_FILE.replace('datastore_id        = "local-lvm"\n', ""))
         code, lines, text = self.run_check()
-        self.assertEqual(code, script.EXIT_OK, text)  # default local-lvm from variables.tf
+        self.assertEqual(code, script.EXIT_OK, text)
 
     def test_cloudinit_storage_is_checked_when_it_differs(self):
         FakeProxmox.storages["pve01"].append({"storage": "ci-store", "content": "images", "active": 1, "enabled": 1})
@@ -391,11 +365,6 @@ class GoodSetup(SetupCase):
         server, url = self.tls_proxmox()
         code, lines, text = self.run_check({"TF_VAR_proxmox_endpoint": url, "TF_VAR_proxmox_insecure": "true"})
         self.assertEqual(code, script.EXIT_OK, text)
-
-
-###############################################################################
-# Bad cases
-###############################################################################
 
 
 class BadTerraform(SetupCase):
@@ -424,7 +393,7 @@ class BadNetBox(SetupCase):
         self.assertCheck(lines, "netbox-url", "FAIL", "NETBOX_URL is not set", "Fix: export NETBOX_URL=")
         for name in ("netbox-api", "netbox-vms", "netbox-prefixes"):
             self.assertCheck(lines, name, "FAIL", "Not checked")
-        self.assertCheck(lines, "proxmox-api", "OK")  # Proxmox is still checked
+        self.assertCheck(lines, "proxmox-api", "OK")
         self.assertIn("3 of them not checked", text)
         self.assertEqual([r for r in FakeNetBox.requests], [])
 
@@ -477,7 +446,7 @@ class BadNetBox(SetupCase):
     def test_token_rejected(self):
         FakeNetBox.token = "the-real-token-elsewhere"
         _, lines, _ = self.run_check()
-        self.assertCheck(lines, "netbox-api", "OK")  # NetBox answers; the token is what is wrong
+        self.assertCheck(lines, "netbox-api", "OK")
         self.assertCheck(lines, "netbox-vms", "FAIL", "NetBox rejected the token (Invalid token)", "Check NETBOX_TOKEN")
         self.assertCheck(lines, "netbox-prefixes", "FAIL", "rejected the token")
 
@@ -515,7 +484,7 @@ class BadNetBox(SetupCase):
             json.dumps({"detail": f"Invalid token {NB_TOKEN}"}).encode(),
             "application/json",
         )
-        _, lines, text = self.run_check()  # run_check fails if NB_TOKEN is printed
+        _, lines, text = self.run_check()
         self.assertCheck(lines, "netbox-vms", "FAIL", "Invalid token ***")
 
 
@@ -530,7 +499,6 @@ class BadVarFile(SetupCase):
         self.assertCheck(lines, "netbox-prefixes", "OK", "netbox_prefix is not set")
 
     def test_not_utf8(self):
-        # A tfvars saved in another encoding is reported, not a crash.
         self.var_file.write_bytes(VAR_FILE.encode() + b"# caf\xe9\n")
         code, lines, _ = self.run_check()
         self.assertEqual(code, script.EXIT_FAIL)
@@ -550,14 +518,12 @@ class BadVarFile(SetupCase):
         self.assertCheck(lines, "var-file", "FAIL", "exists too, and Terraform always loads it", "Move")
 
     def test_token_written_into_the_var_file_is_redacted(self):
-        # A secret with "." and "+" matches no generic token pattern, so only
-        # the script's own list of token values can remove it.
         token = "terraform@pve!ci=fs.Lx77+q/z"
         FakeProxmox.token = token
         FakeProxmox.raw["/api2/json/nodes"] = (500, {"data": None, "message": f"bad ticket {token}"})
         self.var_file.write_text(VAR_FILE + f'proxmox_api_token = "{token}"\n')
         _, lines, text = self.run_check(drop=("TF_VAR_proxmox_api_token",))
-        self.assertCheck(lines, "proxmox-api", "OK")  # the token from the file was used
+        self.assertCheck(lines, "proxmox-api", "OK")
         self.assertCheck(lines, "proxmox-node", "FAIL", "bad ticket ***")
         self.assertNotIn("fs.Lx77+q/z", text)
 
@@ -673,7 +639,7 @@ class BadProxmox(SetupCase):
 
     def test_error_text_that_echoes_the_token_is_redacted(self):
         FakeProxmox.raw["/api2/json/nodes"] = (500, {"data": None, "message": f"bad ticket {PVE_TOKEN}"})
-        _, lines, _ = self.run_check()  # run_check fails if the secret is printed
+        _, lines, _ = self.run_check()
         self.assertCheck(lines, "proxmox-node", "FAIL", "HTTP 500")
 
     def test_everything_still_read_only_when_failing(self):
@@ -683,21 +649,16 @@ class BadProxmox(SetupCase):
         self.only_reads()
 
 
-###############################################################################
-# Helpers
-###############################################################################
-
-
 class Helpers(unittest.TestCase):
     def test_parse_tfvars_reads_the_example_file(self):
         values = script.parse_tfvars((REPO / "terraform" / "terraform.tfvars.example").read_text())
         self.assertEqual(values["template_vm_id"], 9000)
         self.assertEqual(values["datastore_id"], "local-lvm")
         self.assertEqual(values["proxmox_node"], "pve01")
-        self.assertIs(values["proxmox_insecure"], False)  # "false # true only for ..." comment stripped
+        self.assertIs(values["proxmox_insecure"], False)
         self.assertEqual(values["dns_servers"], ["8.8.8.8"])
-        self.assertNotIn("gateway", values)  # commented out
-        self.assertNotIn("ssh_public_keys", values)  # a list over several lines is skipped
+        self.assertNotIn("gateway", values)
+        self.assertNotIn("ssh_public_keys", values)
 
     def test_parse_tfvars_reads_what_vm_request_writes(self):
         clean, errors = vm_request.check_request(
@@ -751,11 +712,6 @@ class Helpers(unittest.TestCase):
         self.assertEqual(script.required_terraform_version(), ">= 1.10.0")
 
 
-###############################################################################
-# A server that fails after the first checks passed
-###############################################################################
-
-
 class ServerFailsMidRun(SetupCase):
     """NetBox or Proxmox answered the first requests, then failed. Each later check says so on its own line."""
 
@@ -767,7 +723,6 @@ class ServerFailsMidRun(SetupCase):
         self.assertCheck(
             lines, "netbox-vms", "FAIL", "NetBox stopped answering", "Fix: Check NetBox, then run this again"
         )
-        # The other checks still ran: one dead request does not stop the run.
         self.assertCheck(lines, "netbox-prefixes", "OK")
         self.assertCheck(lines, "storage", "OK")
         self.assertEqual(set(lines), set(ALL_CHECKS))
@@ -804,20 +759,14 @@ class ServerFailsMidRun(SetupCase):
         )
 
 
-###############################################################################
-# More bad settings
-###############################################################################
-
-
 class BadSettings(SetupCase):
     def test_terraform_cannot_be_started(self):
-        # A file named terraform that is not a program, for example a broken download.
         stub = Path(self.env["PATH"]) / "terraform"
         stub.write_bytes(b"\x00\x01 not a program")
         code, lines, _ = self.run_check()
         self.assertEqual(code, script.EXIT_FAIL)
         self.assertCheck(lines, "terraform", "FAIL", "'terraform version' did not run", "Reinstall Terraform >= 1.10.0")
-        self.assertCheck(lines, "netbox-api", "OK")  # the other checks still ran
+        self.assertCheck(lines, "netbox-api", "OK")
 
     def test_terraform_prints_no_version(self):
         _, lines, _ = self.run_check({"STUB_TEXT": "1", "STUB_VERSION": "unknown"})
@@ -838,7 +787,6 @@ class BadSettings(SetupCase):
         self.assertEqual(FakeProxmox.requests, [])
 
     def test_https_endpoint_on_a_port_that_speaks_plain_http(self):
-        # A real TLS failure that is not about the certificate: wrong port, or http behind an https address.
         code, lines, _ = self.run_check({"TF_VAR_proxmox_endpoint": self.proxmox_url.replace("http://", "https://")})
         self.assertEqual(code, script.EXIT_FAIL)
         self.assertCheck(lines, "proxmox-api", "FAIL", "Proxmox does not answer", "TLS error")
@@ -851,7 +799,6 @@ class BadSettings(SetupCase):
         self.assertCheck(lines, "template", "FAIL", "template_vm_id (ubuntu) is not a number")
 
     def test_template_id_from_the_environment_is_a_number(self):
-        # Terraform reads TF_VAR_ values as text; "9000" must still find template 9000.
         self.var_file.write_text(VAR_FILE.replace("template_vm_id      = 9000\n", ""))
         _, lines, _ = self.run_check({"TF_VAR_template_vm_id": "9000"})
         self.assertCheck(lines, "template", "OK", "9000")
@@ -880,7 +827,6 @@ class ErrorHelpers(unittest.TestCase):
 
     def test_tfvars_numbers_and_values_that_are_not_literals(self):
         values = script.parse_tfvars('ratio = 1.5\nnegative = -2\ncopy = var.other\nlist = [\n  "a",\n]\n')
-        # A reference and a list over several lines are skipped, not guessed.
         self.assertEqual(values, {"ratio": 1.5, "negative": -2})
 
     def test_variable_default_that_is_not_a_literal_is_skipped(self):

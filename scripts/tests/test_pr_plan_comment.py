@@ -24,7 +24,7 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # fakes.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_plan_comment as script
 from fakes import closed_port_url, host_port, server_url
 
@@ -41,7 +41,6 @@ BOT = "github-actions[bot]"
 GH_TOKEN = "ghs_fakeTokenForTestsOnly0123456789"
 SHA = "0123abcd" + "e" * 32
 
-# Fake secrets, shaped like the real ones.
 SECRETS = {
     "REDACT_PROXMOX_ENDPOINT": "https://pve-secret.internal.example:8006/",
     "REDACT_PROXMOX_API_TOKEN": "terraform@pve!ci=11111111-2222-3333-4444-555555555555",
@@ -49,7 +48,6 @@ SECRETS = {
     "REDACT_NETBOX_TOKEN": "nbt_FAKEKEY.FAKESECRETVALUE1234567890",
     "REDACT_SSH_PUBLIC_KEYS": '["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestOnly noc-ops"]',
 }
-# Every piece that must never be shown.
 LEAKS = [
     "pve-secret.internal.example",
     "11111111-2222-3333-4444-555555555555",
@@ -78,8 +76,6 @@ tests/request/generated_tfvars.tftest.hcl... pass
 Success! 1 passed, 0 failed.
 """
 
-# What a real run prints when NetBox cannot be reached (shape taken from a real
-# terraform plan), with every secret in it.
 REAL_FAILED_PLAN = """
 Error: Failed to determine Netbox version
 
@@ -109,14 +105,8 @@ def render(**changes):
     return script.render_comment(**args)
 
 
-###############################################################################
-# Comment text
-###############################################################################
-
-
 class CommentText(unittest.TestCase):
     def test_success_without_a_plan_line(self):
-        # Terraform output with neither "Plan: ..." nor "No changes.": still a success, with a plain heading.
         body = render(mode="real", missing=[], plan="Terraform has compared your real infrastructure.\n")
         self.assertIn("### Terraform plan: ✅ succeeded\n", body)
         self.assertIn("Terraform has compared your real infrastructure.", body)
@@ -130,7 +120,6 @@ class CommentText(unittest.TestCase):
         self.assertIn("Missing repository secrets: `PROXMOX_ENDPOINT`, `NETBOX_TOKEN`.", body)
         self.assertIn("Commit `0123abc` · [workflow run](https://github.example.test/noc/vm/actions/runs/9)", body)
         self.assertIn("<details>\n<summary>Show plan", body)
-        # terraform test progress lines are dropped from a passing mock plan.
         self.assertNotIn("tftest.hcl...", body)
         self.assertNotIn("Success! 1 passed", body)
         self.assertIn('+ name = "dev-kafka-test"', body)
@@ -164,7 +153,7 @@ class CommentText(unittest.TestCase):
         self.assertIn("### Terraform plan: ❌ failed (exit code 1)", body)
         self.assertIn("The plan did not finish", body)
         self.assertIn("<details open>\n<summary>Show output", body)
-        self.assertIn("tftest.hcl... fail", body)  # nothing dropped on failure
+        self.assertIn("tftest.hcl... fail", body)
 
     def test_did_not_run(self):
         body = render(exit_code=None, plan=None)
@@ -175,7 +164,7 @@ class CommentText(unittest.TestCase):
     def test_plan_cannot_close_the_code_block(self):
         plan = "x\n````\n## injected heading\n```\n@someone\nPlan: 1 to add, 0 to change, 0 to destroy.\n"
         body = render(mode="real", missing=[], plan=plan)
-        fence = "`````"  # longer than the longest backtick run (4)
+        fence = "`````"
         self.assertIn(f"{fence}text\n{plan.strip(chr(10))}\n{fence}\n", body)
 
     def test_long_plan_is_cut_to_fit_a_comment(self):
@@ -186,15 +175,10 @@ class CommentText(unittest.TestCase):
         body = render(mode="real", missing=[], plan=plan)
         self.assertLess(len(body), 65536)
         self.assertIn("was too long for a comment and was cut", body)
-        self.assertIn("✅ Plan: 1 to add", body)  # summary still read from the full plan
+        self.assertIn("✅ Plan: 1 to add", body)
         self.assertTrue(body.rstrip().endswith("job summary of the workflow run."))
-        self.assertEqual(body.count("```"), 2)  # the code block is closed
+        self.assertEqual(body.count("```"), 2)
         self.assertNotIn("was cut", render(mode="real", missing=[], plan=plan, limit=10**7))
-
-
-###############################################################################
-# Redaction
-###############################################################################
 
 
 class Redaction(unittest.TestCase):
@@ -217,7 +201,7 @@ class Redaction(unittest.TestCase):
         text = script.redact(REAL_FAILED_PLAN, script.secret_values(SECRETS))
         for leak in LEAKS:
             self.assertNotIn(leak, text)
-        self.assertIn("Error: Failed to determine Netbox version", text)  # the useful part stays
+        self.assertIn("Error: Failed to determine Netbox version", text)
         self.assertIn("`***/api/status/`", text)
 
     def test_known_token_shapes_without_redact_values(self):
@@ -244,11 +228,6 @@ class Redaction(unittest.TestCase):
         self.assertNotIn("ab", values)
         self.assertIn("https://x.io", values)
         self.assertEqual(script.redact("table about", values), "table about")
-
-
-###############################################################################
-# Fake GitHub
-###############################################################################
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -298,7 +277,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
         )
         if cls.fail_on and cls.fail_on[0] == self.command:
             return self._send(cls.fail_on[1], {"message": "Resource not accessible by integration"})
-        data = body if isinstance(body, dict) else {}  # the JSON object sent by POST and PATCH
+        data = body if isinstance(body, dict) else {}
         if body and len(body.get("body", "")) > 65536:
             return self._send(422, {"message": "body is too long (maximum is 65536 characters)"})
 
@@ -340,7 +319,6 @@ class FakeGitHub(BaseHTTPRequestHandler):
 
 
 class ServerCase(unittest.TestCase):
-    # Set in setUpClass.
     server: ThreadingHTTPServer
     url: str
 
@@ -389,11 +367,6 @@ class ServerCase(unittest.TestCase):
 
     def plan_comments(self):
         return [c for c in FakeGitHub.on_pr() if c["body"].startswith(script.MARKER)]
-
-
-###############################################################################
-# Create or update
-###############################################################################
 
 
 class CreateOrUpdate(ServerCase):
@@ -456,7 +429,7 @@ class CreateOrUpdate(ServerCase):
 
     def test_failed_plan_is_still_posted_and_the_script_exits_zero(self):
         code, _, _ = self.run_main(plan="Error: Unsupported argument\n", exit_code="1")
-        self.assertEqual(code, script.EXIT_OK)  # the workflow fails the job, after the comment
+        self.assertEqual(code, script.EXIT_OK)
         [comment] = self.plan_comments()
         self.assertIn("❌ failed (exit code 1)", comment["body"])
 
@@ -492,8 +465,7 @@ class CreateOrUpdate(ServerCase):
         self.assertIn("error: GET /repos/noc/vm-automation/issues/7/comments -> ", err)
         self.assertIn("Connection refused", err)
         self.assertNotIn(GH_TOKEN, out + err)
-        self.assertNotIn(url, out + err)  # only the path is shown
-        # The plan is still in the job summary, so the run shows it.
+        self.assertNotIn(url, out + err)
         self.assertIn("Terraform plan", self.summary.read_text())
 
     def test_repository_name_that_is_not_owner_slash_repo(self):
@@ -533,11 +505,6 @@ class CreateOrUpdate(ServerCase):
         self.assertIn("unknown secret name", err)
 
 
-###############################################################################
-# No secret anywhere: comment, summary, stdout, stderr
-###############################################################################
-
-
 class NoSecretsShown(ServerCase):
     def assertClean(self, *texts):
         for text in texts:
@@ -548,7 +515,6 @@ class NoSecretsShown(ServerCase):
         code, out, err = self.run_main(plan=REAL_FAILED_PLAN, mode="real", exit_code="1", missing="", env=SECRETS)
         self.assertEqual(code, script.EXIT_OK)
         [comment] = self.plan_comments()
-        # Everything sent to GitHub, except the Authorization header (that is the GitHub token).
         sent = json.dumps([r["body"] for r in FakeGitHub.requests])
         self.assertClean(comment["body"], self.summary.read_text(), out, err, sent)
         self.assertIn("Failed to determine Netbox version", comment["body"])
@@ -565,8 +531,6 @@ class NoSecretsShown(ServerCase):
         self.assertIn('+ "***",', comment["body"])
 
     def test_error_messages_are_redacted(self):
-        # An error that quotes a secret (for example a proxy page echoing the
-        # request) must not show it in the log.
         leaky = script.GitHubError(
             "HTTP 502 from https://netbox-secret.internal.example: token nbt_FAKEKEY.FAKESECRETVALUE1234567890 rejected"
         )
@@ -577,17 +541,11 @@ class NoSecretsShown(ServerCase):
         self.assertClean(out, err)
 
 
-###############################################################################
-# The workflow file and its shell steps
-###############################################################################
-
-
 @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
-    # Set in setUpClass.
     text: str
-    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
-    triggers: Any  # the value of "on:": a mapping, a list or a string
+    wf: dict[str | bool, Any]
+    triggers: Any
     job: dict[str, Any]
     steps: dict[str, dict[str, Any]]
 
@@ -595,12 +553,11 @@ class Workflow(unittest.TestCase):
     def setUpClass(cls):
         cls.text = WORKFLOW.read_text()
         cls.wf = yaml.safe_load(cls.text)
-        cls.triggers = cls.wf.get("on", cls.wf.get(True))  # PyYAML reads "on" as True
+        cls.triggers = cls.wf.get("on", cls.wf.get(True))
         cls.job = cls.wf["jobs"]["plan"]
         cls.steps = {s.get("name") or s.get("uses"): s for s in cls.job["steps"]}
 
     def test_runs_on_every_pull_request(self):
-        # Only pull_request: pull_request_target would run PR code with write access and secrets.
         self.assertEqual(self.triggers, {"pull_request": None})
 
     def test_permissions(self):
@@ -614,7 +571,7 @@ class Workflow(unittest.TestCase):
             for key, value in (step.get("env") or {}).items():
                 if "secrets." in str(value):
                     self.assertIn(name, allowed, key)
-            self.assertNotIn("secrets.", step.get("run", ""), name)  # never inside a script
+            self.assertNotIn("secrets.", step.get("run", ""), name)
         self.assertNotIn("secrets.", json.dumps(self.job.get("env", {})))
 
     def test_raw_plan_is_never_printed(self):
@@ -634,7 +591,6 @@ class Workflow(unittest.TestCase):
 class WorkflowShell(unittest.TestCase):
     """Run the workflow's own shell steps, with a stub terraform."""
 
-    # Set in setUpClass.
     mode_script: str
     plan_script: str
 
@@ -648,8 +604,6 @@ class WorkflowShell(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        # A copy of the scripts and an empty terraform directory, so a real-mode
-        # run cannot write into the repository.
         shutil.copytree(
             REPO / "scripts", self.tmp / "work" / "scripts", ignore=shutil.ignore_patterns("__pycache__", "tests")
         )
@@ -710,7 +664,7 @@ class WorkflowShell(unittest.TestCase):
         for env, mode, missing in cases:
             with self.subTest(set=sorted(k for k, v in env.items() if v)):
                 result = self.bash(self.mode_script, env, self.tmp)
-                self.assertEqual(result.returncode, 0, result.stderr)  # never fails
+                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.outputs(), {"mode": mode, "missing": missing})
                 for leak in LEAKS:
                     self.assertNotIn(leak, result.stdout + result.stderr)
@@ -728,7 +682,7 @@ class WorkflowShell(unittest.TestCase):
         self.assertEqual(out, {"exit_code": "0"})
         self.assertIn("terraform init -no-color -backend=false -lockfile=readonly", log)
         self.assertIn("terraform test -no-color -verbose -test-directory=tests/request", log)
-        self.assertNotIn("TF_VAR_", log)  # secrets are not exported in mock mode
+        self.assertNotIn("TF_VAR_", log)
         self.assertFalse((self.tmp / "work" / "terraform" / "ci_backend_override.tf").exists())
         self.assertIn("Plan: 5 to add", (self.tmp / "runner" / "plan" / "plan.txt").read_text())
 
@@ -742,7 +696,6 @@ class WorkflowShell(unittest.TestCase):
             self.assertIn(f"  TF_VAR_{var}", log)
         override = (self.tmp / "work" / "terraform" / "ci_backend_override.tf").read_text()
         self.assertIn('backend "local" {}', override)
-        # The stub printed the NetBox URL into the plan; the step log must not show it.
         self.assertIn("netbox-secret.internal.example", (self.tmp / "runner" / "plan" / "plan.txt").read_text())
         for leak in LEAKS:
             self.assertNotIn(leak, result.stdout + result.stderr)

@@ -55,11 +55,6 @@ def run(*args):
     return code, out.getvalue(), err.getvalue()
 
 
-###############################################################################
-# Reading the values
-###############################################################################
-
-
 class Values(unittest.TestCase):
     def test_sizes(self):
         self.assertEqual(
@@ -71,7 +66,6 @@ class Values(unittest.TestCase):
     def test_boot_disk(self):
         _, config = pve_vm(1, "dev-a")
         self.assertEqual(script.boot_disk(config), "scsi0")
-        # The cloud-init drive and CD-ROMs never count, even first in the boot order.
         self.assertEqual(
             script.boot_disk(
                 {
@@ -94,7 +88,6 @@ class Values(unittest.TestCase):
     def test_proxmox_values(self):
         _, config = pve_vm(1, "dev-a", cores=2, sockets=2, memory=8192, disk="80G", ip="10.99.99.7/24")
         self.assertEqual(script.proxmox_values(config), {"cpu": 4, "ram": 8192, "disk": 81920, "ip": "10.99.99.7/24"})
-        # Proxmox defaults: 1 core, 1 socket, 512 MiB. PVE 8 may write memory as "current=...".
         self.assertEqual(script.proxmox_values({}), {"cpu": 1, "ram": 512, "disk": None, "ip": None})
         self.assertEqual(script.proxmox_values({"memory": "current=2048"})["ram"], 2048)
         self.assertEqual(script.proxmox_values({"ipconfig0": "ip=dhcp"})["ip"], "dhcp")
@@ -123,15 +116,9 @@ class Values(unittest.TestCase):
         self.assertEqual(script.compare([hand_built], [], lambda v: {}), [])
 
 
-###############################################################################
-# check, against the fake NetBox and fake Proxmox
-###############################################################################
-
-
 class Check(ServerCase):
     def setUp(self):
         super().setUp()
-        # Two VMs that agree on both sides: no drift.
         FakeNetBox.vms = [
             nb_vm(7, "dev-kafka-test", "2026-12-30"),
             nb_vm(8, "test-db", "2026-12-30", vcpus=4.0, memory=8192, disk=81920, ip="10.99.99.43/24"),
@@ -153,8 +140,6 @@ class Check(ServerCase):
         self.assertIn(f"{len(lines)} problem(s).", err)
         return report
 
-    # --- no drift ---------------------------------------------------------------
-
     def test_no_drift(self):
         code, out, err, report = self.check()
         self.assertEqual(code, script.EXIT_OK, err)
@@ -166,13 +151,11 @@ class Check(ServerCase):
         self.assertEqual(report, {"today": TODAY, "netbox_vms": 2, "proxmox_vms": 2, "problems": []})
 
     def test_no_drift_with_other_vms_around(self):
-        FakeNetBox.vms.append(nb_vm(9, "hand-built", "2026-12-30", managed_by=None))  # not ours
-        FakeProxmox.add(103, "hand-built", tags="prod")  # not ours
-        FakeProxmox.add(104, "test-untagged", tags=None)  # not ours
-        FakeProxmox.add(9000, "tpl-ubuntu-2404", tags="terraform", template=1)  # a template
-        FakeProxmox.others.append(
-            {"vmid": 200, "name": "dev-ct", "type": "lxc", "node": "pve01", "tags": "terraform"}
-        )  # a container
+        FakeNetBox.vms.append(nb_vm(9, "hand-built", "2026-12-30", managed_by=None))
+        FakeProxmox.add(103, "hand-built", tags="prod")
+        FakeProxmox.add(104, "test-untagged", tags=None)
+        FakeProxmox.add(9000, "tpl-ubuntu-2404", tags="terraform", template=1)
+        FakeProxmox.others.append({"vmid": 200, "name": "dev-ct", "type": "lxc", "node": "pve01", "tags": "terraform"})
         self.assertEqual(self.check()[0], script.EXIT_OK)
 
     def test_no_drift_with_two_sockets_and_a_virtio_disk(self):
@@ -194,8 +177,6 @@ class Check(ServerCase):
             ],
         )
         self.assertEqual(FakeGitHub.requests, [])
-
-    # --- each kind of drift -------------------------------------------------------
 
     def test_in_netbox_but_not_in_proxmox(self):
         del FakeProxmox.vms[102]
@@ -275,14 +256,12 @@ class Check(ServerCase):
         )
 
     def test_all_tags_removed_in_proxmox(self):
-        # Proxmox drops the "tags" key from the config when the last tag is removed.
         FakeProxmox.add(101, "dev-kafka-test", tags=None)
         self.assertDrift(
             "dev-kafka-test: in Proxmox (vmid 101) without the terraform tag, but managed by Terraform in NetBox"
         )
 
     def test_tag_is_read_from_the_config_not_the_cluster_list(self):
-        # The cluster list is a cache: it may still show the tag after it was removed.
         FakeProxmox.add(101, "dev-kafka-test", tags=None)
         FakeProxmox.vms[101][0]["tags"] = "expires-2026-12-30;terraform"
         self.assertDrift(
@@ -321,8 +300,6 @@ class Check(ServerCase):
         FakeNetBox.page_size = 1
         self.assertEqual(self.check()[0], script.EXIT_OK)
 
-    # --- errors: nothing is reported --------------------------------------------
-
     def test_netbox_error(self):
         FakeNetBox.fail_with = 403
         code, out, err, report = self.check()
@@ -338,7 +315,6 @@ class Check(ServerCase):
                 code, out, err, report = self.check()
                 self.assertEqual((code, out, report), (script.EXIT_ERROR, "", None))
                 self.assertIn(f"HTTP {status}", err)
-                # Only the path is shown: the Proxmox address is a secret in CI.
                 self.assertNotIn(self.pve_url.rstrip("/").split("//")[1], err)
 
     def test_wrong_proxmox_token(self):
@@ -371,11 +347,9 @@ class Check(ServerCase):
             "dev-kafka-test: 2 Terraform-managed VMs with this name in NetBox (id 7, 9), so they can't be compared"
         )
         self.assertEqual(report["problems"][0]["kind"], "duplicate")
-        # The VM is not compared at all: its Proxmox config is never read.
         self.assertFalse([r for r in FakeProxmox.requests if r["path"].endswith("/qemu/101/config")])
 
     def test_proxmox_answers_with_the_wrong_shape(self):
-        # HTTP 200, but not the list or object the API documents (a proxy page, a half-started node).
         for answers, message in (
             ({"/cluster/resources": {"error": "starting"}}, "error: GET /cluster/resources -> not a list"),
             ({"/qemu/101/config": ["x"]}, "error: GET /nodes/pve01/qemu/101/config -> not an object"),
@@ -383,7 +357,6 @@ class Check(ServerCase):
             with self.subTest(message=message):
                 FakeProxmox.answers = answers
                 code, out, err, report = self.check()
-                # An error, never "no drift": nothing is printed and no report is written.
                 self.assertEqual((code, out, report), (script.EXIT_ERROR, "", None))
                 self.assertIn(message, err)
 
@@ -391,11 +364,6 @@ class Check(ServerCase):
         FakeProxmox.add(101, "dev-kafka-test", cores=4)
         code, out, _ = run("check")
         self.assertEqual((code, out), (script.EXIT_DRIFT, "dev-kafka-test: cpu differs: NetBox 2, Proxmox 4\n"))
-
-
-###############################################################################
-# issue, against the fake GitHub
-###############################################################################
 
 
 def problem(vm="dev-a", kind="differs", **extra):
@@ -429,7 +397,6 @@ class Issue(ServerCase):
         self.assertIn(
             "\nLast run: https://github.example.test/noc/vm-automation/actions/runs/77", FakeGitHub.issues[1]["body"]
         )
-        # Run by hand, outside a workflow: no link, and no broken one.
         FakeGitHub.reset()
         self.issue(problem())
         self.assertNotIn("Last run:", FakeGitHub.issues[1]["body"])
@@ -506,9 +473,9 @@ class Issue(ServerCase):
         self.assertEqual([i["number"] for i in self.reports()], [4])
 
     def test_other_issues_are_never_touched(self):
-        FakeGitHub.add_issue(1, labels=("vm-drift",), body="someone else's issue")  # no marker
-        FakeGitHub.add_issue(2, labels=("vm-expiry",), body=vm_expiry_issue.MARKER + "\nexpired")  # expiry report
-        FakeGitHub.add_issue(3, labels=("vm-drift",), body=script.KIND.marker, pr=True)  # a PR
+        FakeGitHub.add_issue(1, labels=("vm-drift",), body="someone else's issue")
+        FakeGitHub.add_issue(2, labels=("vm-expiry",), body=vm_expiry_issue.MARKER + "\nexpired")
+        FakeGitHub.add_issue(3, labels=("vm-drift",), body=script.KIND.marker, pr=True)
         self.issue(problem())
         self.issue()
         for n in (1, 2, 3):
@@ -559,11 +526,6 @@ class Issue(ServerCase):
         self.assertIn("GITHUB_TOKEN and GITHUB_REPOSITORY", err)
 
 
-###############################################################################
-# End to end, week after week
-###############################################################################
-
-
 class EndToEnd(ServerCase):
     def week(self, today):
         path = self.tmp / "drift.json"
@@ -575,7 +537,7 @@ class EndToEnd(ServerCase):
 
     def test_open_update_close(self):
         FakeNetBox.vms = [nb_vm(7, "dev-kafka-test", "2026-12-30")]
-        FakeProxmox.add(101, "dev-kafka-test", memory=8192)  # someone added RAM by hand
+        FakeProxmox.add(101, "dev-kafka-test", memory=8192)
         out, action = self.week("2026-12-07")
         self.assertEqual(out, "dev-kafka-test: ram differs: NetBox 4 GiB, Proxmox 8 GiB\n")
         self.assertEqual(action, "opened #1")
@@ -586,21 +548,15 @@ class EndToEnd(ServerCase):
         self.assertIn("dev-stray", FakeGitHub.issues[1]["body"])
 
         FakeProxmox.reset()
-        FakeProxmox.add(101, "dev-kafka-test")  # terraform apply put it back
+        FakeProxmox.add(101, "dev-kafka-test")
         self.assertEqual(self.week("2026-12-21"), ("", "closed #1"))
         self.assertEqual(FakeNetBox.writes() + FakeProxmox.writes(), [])
 
 
-###############################################################################
-# The workflow file
-###############################################################################
-
-
 @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
-    # Set in setUpClass.
-    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
-    triggers: Any  # the value of "on:": a mapping, a list or a string
+    wf: dict[str | bool, Any]
+    triggers: Any
     job: dict[str, Any]
     steps: list[dict[str, Any]]
 

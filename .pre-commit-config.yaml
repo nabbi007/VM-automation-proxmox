@@ -1,23 +1,3 @@
-# Checks that run before every commit, on your own machine.
-#
-#   pip install pre-commit     # once, or: brew install pre-commit
-#   pre-commit install         # once per clone: adds the git hook
-#
-# From then on "git commit" runs gitleaks on what is staged, with the rules
-# and allowlists of .gitleaks.toml, and stops the commit if it finds a secret.
-# A secret that is stopped here never gets into the git history, so nothing
-# has to be rotated or rewritten. To run it by hand:
-#
-#   pre-commit run --all-files
-#
-# The hook is the same gitleaks version as CI uses (GITLEAKS_VERSION in
-# .github/workflows/terraform.yml): scripts/tests/test_secret_scan.py checks
-# that the two are the same. "rev" is the commit of that version's tag, so a
-# moved tag cannot change what runs here. pre-commit builds gitleaks from
-# that commit with Go the first time.
-#
-# This does not replace CI: a hook can be skipped ("git commit --no-verify"),
-# the gitleaks job in CI cannot.
 repos:
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1

@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # fakes.py
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netbox_expired_vms as script
 from fakes import closed_port_url, host_port
 
@@ -40,29 +40,27 @@ def vm(id_, name, expires_at, managed_by="terraform", status="active"):
     }
 
 
-# Page 1 and page 2 of the fake response, as NetBox returns them.
 PAGE_1 = [
-    vm(1, "test-old", "2026-11-01"),  # expired 50 days ago
-    vm(2, "test-yesterday", "2026-12-20"),  # expired yesterday
-    vm(3, "test-today", TODAY),  # expires today: not yet
-    vm(4, "test-future", "2027-01-15"),  # not expired
+    vm(1, "test-old", "2026-11-01"),
+    vm(2, "test-yesterday", "2026-12-20"),
+    vm(3, "test-today", TODAY),
+    vm(4, "test-future", "2027-01-15"),
 ]
 PAGE_2 = [
-    vm(5, "test-marked", "2026-12-01", status="decommissioning"),  # expired, already marked
-    vm(6, "test-badday", "not-a-date"),  # invalid value
-    vm(7, "test-nodate", None),  # field empty
-    vm(8, "hand-built", "2020-01-01", managed_by=None),  # not ours, must be ignored
+    vm(5, "test-marked", "2026-12-01", status="decommissioning"),
+    vm(6, "test-badday", "not-a-date"),
+    vm(7, "test-nodate", None),
+    vm(8, "hand-built", "2020-01-01", managed_by=None),
 ]
 
 
 class FakeNetBox(BaseHTTPRequestHandler):
-    # Set per test by the test case.
     pages: list = []
     requests: list = []
     fail_with: int | None = None
-    refuse_patch: set = set()  # ids of the VMs NetBox refuses to change
+    refuse_patch: set = set()
 
-    def log_message(self, *args):  # keep test output clean
+    def log_message(self, *args):
         pass
 
     def _send(self, code, payload):
@@ -111,7 +109,6 @@ class FakeNetBox(BaseHTTPRequestHandler):
 
 
 class ExpiredVMsTest(unittest.TestCase):
-    # Set in setUpClass.
     server: ThreadingHTTPServer
     thread: threading.Thread
     url: str
@@ -151,14 +148,11 @@ class ExpiredVMsTest(unittest.TestCase):
     def patches(self):
         return [r for r in FakeNetBox.requests if r["method"] == "PATCH"]
 
-    # --- dry-run (default) -------------------------------------------------
-
     def test_dry_run_lists_only_past_expiry(self):
         code, result, _ = self.run_json()
         self.assertEqual(code, script.EXIT_EXPIRED_FOUND)
         self.assertEqual(result["mode"], "dry-run")
         names = [r["name"] for r in result["expired"]]
-        # Sorted by expiry date; today/future/hand-built are excluded.
         self.assertEqual(names, ["test-old", "test-marked", "test-yesterday"])
         overdue = {r["name"]: r["days_overdue"] for r in result["expired"]}
         self.assertEqual(overdue, {"test-old": 50, "test-marked": 20, "test-yesterday": 1})
@@ -177,7 +171,6 @@ class ExpiredVMsTest(unittest.TestCase):
         self.assertEqual(len(gets), 2)
         first = urllib.parse.parse_qs(urllib.parse.urlsplit(gets[0]["path"]).query)
         self.assertEqual(first["cf_managed_by"], ["terraform"])
-        # Trailing slash on NETBOX_URL must not produce "//api".
         self.assertTrue(gets[0]["path"].startswith(script.VM_PATH))
 
     def test_sends_token_header(self):
@@ -201,8 +194,6 @@ class ExpiredVMsTest(unittest.TestCase):
         _, result, _ = self.run_json()
         self.assertEqual([r["name"] for r in result["expired"]], ["test-dt"])
 
-    # --- execute -----------------------------------------------------------
-
     def test_execute_marks_only_unmarked_expired_vms(self):
         code, result, _ = self.run_json("--execute")
         self.assertEqual(code, script.EXIT_EXPIRED_FOUND)
@@ -216,8 +207,6 @@ class ExpiredVMsTest(unittest.TestCase):
         )
         self.assertEqual(sorted(result["changed"]), [1, 2])
         self.assertTrue(all(r["status"] == "decommissioning" for r in result["expired"]))
-
-    # --- errors ------------------------------------------------------------
 
     def test_http_error_exits_one(self):
         FakeNetBox.fail_with = 403
@@ -245,12 +234,9 @@ class ExpiredVMsTest(unittest.TestCase):
         self.assertEqual((code, out), (script.EXIT_ERROR, ""))
         self.assertEqual(FakeNetBox.requests, [])
 
-    # --- execute, when NetBox refuses a change ------------------------------
-
     def test_execute_reports_the_vm_netbox_refused_and_goes_on(self):
         FakeNetBox.refuse_patch = {1}
         code, result, err = self.run_json("--execute")
-        # One failed change is an error, even though the other VM was marked.
         self.assertEqual(code, script.EXIT_ERROR)
         self.assertEqual((result["changed"], result["failed"]), ([2], [1]))
         status = {r["name"]: r["status"] for r in result["expired"]}
@@ -258,7 +244,6 @@ class ExpiredVMsTest(unittest.TestCase):
             status, {"test-old": "active", "test-yesterday": "decommissioning", "test-marked": "decommissioning"}
         )
         self.assertIn(f"error: PATCH {self.url}{script.VM_PATH}1/ -> HTTP 403", err)
-        # The VM after the refused one was still tried.
         self.assertEqual([r["path"] for r in self.patches()], [f"{script.VM_PATH}1/", f"{script.VM_PATH}2/"])
 
     def test_execute_text_output_names_what_happened_to_each_vm(self):
@@ -273,7 +258,6 @@ class ExpiredVMsTest(unittest.TestCase):
         self.assertNotIn("Dry-run", out)
 
     def test_status_as_plain_text_or_missing(self):
-        # Older NetBox versions and exports give the status as text, not as {"value": ...}.
         marked = vm(1, "test-old", "2026-11-01")
         marked["status"] = "decommissioning"
         no_status = vm(2, "test-yesterday", "2026-12-20")
@@ -281,7 +265,7 @@ class ExpiredVMsTest(unittest.TestCase):
         FakeNetBox.pages = [[marked, no_status]]
         code, result, _ = self.run_json("--execute")
         self.assertEqual(code, script.EXIT_EXPIRED_FOUND)
-        self.assertEqual(result["changed"], [2])  # the VM already marked as text is not changed again
+        self.assertEqual(result["changed"], [2])
         self.assertEqual([r["path"] for r in self.patches()], [f"{script.VM_PATH}2/"])
 
 

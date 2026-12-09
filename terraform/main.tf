@@ -2,12 +2,10 @@ locals {
   prefix_length = split("/", var.netbox_prefix)[1]
   gateway       = coalesce(var.gateway, cidrhost(var.netbox_prefix, 1))
 
-  # created_at + ttl_days. Fixed by the inputs, so a re-plan never drifts.
   expires_at = formatdate("YYYY-MM-DD", timeadd("${var.created_at}T00:00:00Z", "${var.ttl_days * 24}h"))
 
   fqdn = var.dns_domain == null ? var.vm_name : "${var.vm_name}.${var.dns_domain}"
 
-  # The allocated address as NetBox returns it, e.g. "10.99.99.42/24".
   ip_cidr    = netbox_available_ip_address.this.ip_address
   ip_address = split("/", local.ip_cidr)[0]
 
@@ -29,10 +27,6 @@ locals {
     "Expires: ${local.expires_at}",
   ])
 }
-
-###############################################################################
-# NetBox: look up the prefix and cluster, record the VM, take the next free IP
-###############################################################################
 
 data "netbox_prefix" "vm" {
   prefix = var.netbox_prefix
@@ -59,10 +53,6 @@ resource "netbox_virtual_machine_interface" "this" {
   virtual_machine_id = netbox_virtual_machine.this.id
 }
 
-# This is a resource, not a data source: on create it POSTs to
-# /api/ipam/prefixes/{id}/available-ips/, which NetBox serves atomically.
-# Two pipelines running at the same time always get two different IPs.
-# On destroy the IP object is deleted, so the address goes back to the pool.
 resource "netbox_available_ip_address" "this" {
   prefix_id                    = data.netbox_prefix.vm.id
   status                       = "active"
@@ -76,10 +66,6 @@ resource "netbox_primary_ip" "this" {
   ip_address_id      = netbox_available_ip_address.this.id
 }
 
-###############################################################################
-# Proxmox: clone the template and hand the network to cloud-init
-###############################################################################
-
 resource "proxmox_virtual_environment_vm" "this" {
   name        = var.vm_name
   node_name   = var.proxmox_node
@@ -88,9 +74,8 @@ resource "proxmox_virtual_environment_vm" "this" {
   tags        = ["terraform", "expires-${local.expires_at}"]
 
   clone {
-    vm_id = var.template_vm_id
-    full  = var.full_clone
-    # A linked clone must stay on the template's storage.
+    vm_id        = var.template_vm_id
+    full         = var.full_clone
     datastore_id = var.full_clone ? var.datastore_id : null
   }
 
@@ -103,7 +88,6 @@ resource "proxmox_virtual_environment_vm" "this" {
     dedicated = var.memory_mb
   }
 
-  # Grows the template's boot disk to the requested size.
   disk {
     interface    = var.disk_interface
     datastore_id = var.datastore_id
@@ -124,8 +108,6 @@ resource "proxmox_virtual_environment_vm" "this" {
     enabled = var.qemu_agent_enabled
   }
 
-  # Proxmox builds a cloud-init drive from this block. On first boot the VM
-  # sets its hostname (from name above), IP, gateway, DNS, user and SSH keys.
   initialization {
     datastore_id = coalesce(var.cloudinit_datastore_id, var.datastore_id)
 
@@ -147,8 +129,7 @@ resource "proxmox_virtual_environment_vm" "this" {
     }
   }
 
-  started = true
-  # Test VMs: power off hard on destroy instead of waiting for a clean shutdown.
+  started         = true
   stop_on_destroy = true
 
   lifecycle {

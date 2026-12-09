@@ -87,11 +87,6 @@ class GitHubError(Exception):
     pass
 
 
-###############################################################################
-# Report
-###############################################################################
-
-
 def load_report(path: Path) -> dict:
     """Read and check the report. A malformed report is an error, never "no VMs"."""
     try:
@@ -108,11 +103,6 @@ def load_report(path: Path) -> dict:
         if not isinstance(row, dict) or not row.get("name") or not row.get("expires_at"):
             raise ReportError(f"{path}: every expired VM needs a name and an expires_at")
     return report
-
-
-###############################################################################
-# Issue text
-###############################################################################
 
 
 def cell(value) -> str:
@@ -169,11 +159,6 @@ def render_close_comment(report: dict) -> str:
         f"No VMs are past their expiry date as of **{report['today']}**. "
         "Closing this report. A new one opens when a VM expires."
     )
-
-
-###############################################################################
-# GitHub
-###############################################################################
 
 
 class GitHub:
@@ -240,11 +225,6 @@ class GitHub:
 
     def comment(self, number: int, body: str) -> None:
         self._request("POST", f"{self.base}/issues/{number}/comments", {"body": body})
-
-
-###############################################################################
-# Sync
-###############################################################################
 
 
 def sync_issue(
@@ -326,8 +306,6 @@ def sync_and_alert(
     Raises SlackFailed after the issue was synced if Slack did not take the message.
     """
     issues = gh.open_reports(kind)
-    # No open report: the last state was "all clear". Open report without a
-    # marker: nothing was alerted yet.
     alerted = slack_alert.read_alerted(issues[0].get("body")) if issues else []
 
     if body is None:
@@ -348,7 +326,6 @@ def sync_and_alert(
         return actions
 
     ids = sorted({i for i, _ in items})
-    # Keep the last alerted list in the body until Slack has taken the new one.
     actions = sync_issue(
         gh, kind, title, slack_alert.with_alerted(body, alerted if issues else None), close_comment, nothing, issues
     )
@@ -396,11 +373,6 @@ def sync(gh: GitHub, report: dict, run_url: str | None = None, slack_url: str | 
         today=report["today"],
         slack_url=slack_url,
     )
-
-
-###############################################################################
-# CLI
-###############################################################################
 
 
 def main(argv: list[str] | None = None) -> int:

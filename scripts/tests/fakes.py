@@ -26,7 +26,6 @@ REPO_NAME = "noc/vm-automation"
 GH_TOKEN = "ghs_fakeTokenForTestsOnly"
 NB_TOKEN = "0123456789abcdef0123456789abcdef01234567"
 PVE_TOKEN = "drift@pve!ci=00000000-0000-0000-0000-000000000000"
-# The secret part of a Slack webhook URL is its path.
 SLACK_PATH = "/services/T00000000/B00000000/fakeSlackSecretForTestsOnly"
 BOT = {"login": "github-actions[bot]", "type": "Bot"}
 NOW = "2026-12-01T06:00:00Z"
@@ -77,11 +76,6 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length)) if length else None
 
 
-###############################################################################
-# GitHub
-###############################################################################
-
-
 class FakeGitHub(_Handler):
     """Issues with labels and comments.
 
@@ -92,7 +86,7 @@ class FakeGitHub(_Handler):
     issues: dict = {}
     repo_labels: set = set()
     requests: list = []
-    fail_on: tuple | None = None  # (method, path fragment, status)
+    fail_on: tuple | None = None
     page_size = 100
     next_comment_id = 1000
 
@@ -281,11 +275,6 @@ class FakeGitHub(_Handler):
     do_GET = do_POST = do_DELETE = do_PATCH = _handle
 
 
-###############################################################################
-# NetBox
-###############################################################################
-
-
 def nb_vm(
     id_,
     name,
@@ -374,13 +363,8 @@ class FakeNetBox(_Handler):
             return self._send(cls.fail_with, {"detail": "fake failure"})
         vm_id = int(self.path.rstrip("/").split("/")[-1])
         vm = cls.by_id(vm_id)
-        vm["custom_fields"].update(body.get("custom_fields", {}))  # NetBox merges custom fields
+        vm["custom_fields"].update(body.get("custom_fields", {}))
         self._send(200, vm)
-
-
-###############################################################################
-# Proxmox
-###############################################################################
 
 
 def pve_vm(
@@ -432,12 +416,12 @@ def pve_vm(
 class FakeProxmox(_Handler):
     """GET /api2/json/cluster/resources?type=vm and /nodes/<node>/qemu/<vmid>/config. Anything else is 501."""
 
-    vms: dict = {}  # vmid -> (resource, config)
-    others: list = []  # extra cluster resources, e.g. containers
+    vms: dict = {}
+    others: list = []
     requests: list = []
     fail_with: int | None = None
     fail_config: int | None = None
-    answers: dict = {}  # path ending -> the "data" to answer with, whatever its shape
+    answers: dict = {}
 
     @classmethod
     def reset(cls):
@@ -495,18 +479,13 @@ class FakeProxmox(_Handler):
     do_GET = do_POST = do_PUT = do_DELETE = _handle
 
 
-###############################################################################
-# Slack
-###############################################################################
-
-
 class FakeSlack(_Handler):
     """A Slack incoming webhook: POST {"text": ...} to SLACK_PATH answers "ok"."""
 
     messages: list = []
     requests: list = []
-    fail_with: tuple | None = None  # (status, body), e.g. (404, "no_service")
-    hangs_up = False  # close the connection without an answer
+    fail_with: tuple | None = None
+    hangs_up = False
 
     @classmethod
     def reset(cls):
@@ -538,13 +517,7 @@ class FakeSlack(_Handler):
     do_GET = do_PUT = do_PATCH = do_DELETE = lambda self: self._send_text(405, "invalid_method")
 
 
-###############################################################################
-# Test base
-###############################################################################
-
-
 class ServerCase(unittest.TestCase):
-    # Set in setUpClass.
     servers: list[ThreadingHTTPServer]
     gh_url: str
     nb_url: str
@@ -588,7 +561,6 @@ class ServerCase(unittest.TestCase):
                 "VM_APPROVERS": "senior-a, Senior-B",
                 "PROXMOX_ENDPOINT": self.pve_url,
                 "PROXMOX_API_TOKEN": PVE_TOKEN,
-                # Never the developer's real webhook. Tests that want Slack set it to self.slack_url.
                 "SLACK_WEBHOOK_URL": "",
             },
         )

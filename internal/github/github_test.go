@@ -64,15 +64,15 @@ func TestOpenIssuesFindsOpenIssuesWithTheLabelAndTheMarker(t *testing.T) {
 	gh.AddIssue(5, marker+"7 -->\nsecond", label)
 	gh.AddIssue(2, marker+"7 -->\nfirst", label)
 	gh.AddIssue(3, marker+"9 -->", label).State = "closed"
-	gh.AddIssue(4, marker+"9 -->", "vm-request") // another label
-	gh.AddIssue(6, "please delete my VM", label) // typed by a person
-	gh.AddIssue(7, "", label)                    // no body: null
+	gh.AddIssue(4, marker+"9 -->", "vm-request")
+	gh.AddIssue(6, "please delete my VM", label)
+	gh.AddIssue(7, "", label)
 	gh.AddIssue(8, marker+"9 -->", label).PullRequest = true
 	issues, err := client(t, gh).OpenIssues(context.Background(), label, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := numbers(issues); got != "[2 5]" { // oldest first
+	if got := numbers(issues); got != "[2 5]" {
 		t.Fatalf("got %s", got)
 	}
 	if issues[0].Body != marker+"7 -->\nfirst" {
@@ -167,7 +167,6 @@ func TestEnsureLabelCreatesTheLabelOnce(t *testing.T) {
 	if body["name"] != label || body["color"] != "b60205" || body["description"] != "An expired VM" {
 		t.Fatalf("got %v", body)
 	}
-	// Any other error than "not there" is an error, and creates nothing.
 	gh.RepoLabels = map[string]bool{}
 	gh.FailOn = &testfakes.Failure{Method: "GET", Path: "/labels/", Status: 500}
 	if failed := failure(t, c.EnsureLabel(context.Background(), spec)); failed.Status != 500 {
@@ -246,7 +245,7 @@ func TestGitHubDownAndTimeout(t *testing.T) {
 func TestAnswersThatAreNotGitHub(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			fmt.Fprint(w, `{"message": "ok"}`) // no issue number
+			fmt.Fprint(w, `{"message": "ok"}`)
 			return
 		}
 		fmt.Fprint(w, "<html>login</html>")

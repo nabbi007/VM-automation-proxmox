@@ -71,13 +71,13 @@ class GoodRequests(unittest.TestCase):
         values = script.tfvars_values(clean, CONFIG, TODAY)
         self.assertEqual(values["vm_name"], "dev-kafka-test")
         self.assertEqual(values["cpu_cores"], 2)
-        self.assertEqual(values["memory_mb"], 4096)  # GiB -> MiB
+        self.assertEqual(values["memory_mb"], 4096)
         self.assertEqual(values["disk_gb"], 40)
         self.assertEqual(values["requester"], "dev@wacren.org")
         self.assertEqual(values["purpose"], "Kafka upgrade test")
         self.assertEqual(values["ticket"], "SUPPORT-1234")
         self.assertEqual(values["created_at"], "2026-11-30")
-        self.assertEqual(values["ttl_days"], 30)  # created_at + 30 = expires_at
+        self.assertEqual(values["ttl_days"], 30)
         self.assertEqual(values["netbox_prefix"], "10.99.99.0/24")
         self.assertEqual(values["vlan_id"], 99)
         self.assertEqual(values["proxmox_node"], "pve01")
@@ -90,8 +90,8 @@ class GoodRequests(unittest.TestCase):
 
     def test_limits_are_inclusive(self):
         for request in (
-            with_(cpu=1, ram_gb=1, disk_gb=8, expires_at="2026-12-01"),  # lowest, 1 day
-            with_(cpu=16, ram_gb=64, disk_gb=500, expires_at="2027-02-28"),  # highest, 90 days
+            with_(cpu=1, ram_gb=1, disk_gb=8, expires_at="2026-12-01"),
+            with_(cpu=16, ram_gb=64, disk_gb=500, expires_at="2027-02-28"),
         ):
             with self.subTest(request=request):
                 self.assertEqual(check(request)[1], [])
@@ -102,7 +102,6 @@ class GoodRequests(unittest.TestCase):
         self.assertEqual(script.tfvars_values(clean, CONFIG, TODAY)["ttl_days"], 90)
 
     def test_numbers_as_strings_are_accepted(self):
-        # Issue forms deliver every value as text.
         self.assertEqual(check(with_(cpu="2", ram_gb=" 4 ", disk_gb="40", vlan="99"))[1], [])
 
     def test_ticket_from_command_line_overrides(self):
@@ -200,7 +199,6 @@ class TfvarsEncoding(unittest.TestCase):
             encoded,
             '"Say \\"hi\\" \\\\ $${var.netbox_api_token} %%{ if true }x%%{ endif } café"',
         )
-        # After HCL's own unescaping ($${ -> ${, %%{ -> %{) the JSON part gives the text back.
         self.assertEqual(json.loads(encoded.replace("$${", "${").replace("%%{", "%{")), text)
 
     def test_other_types(self):
@@ -283,7 +281,7 @@ class CommandLine(unittest.TestCase):
 
     def test_yaml_without_pyyaml_says_how_to_install_it(self):
         path = self.write("r.yaml", "name: dev-a\n")
-        with mock.patch.dict(sys.modules, {"yaml": None}):  # "import yaml" then fails, as when it is not installed
+        with mock.patch.dict(sys.modules, {"yaml": None}):
             code, _, err = self.run_main("check", path)
         self.assertEqual(code, script.EXIT_USAGE)
         self.assertIn("YAML input needs PyYAML: pip install -r scripts/requirements.txt", err)
@@ -313,11 +311,9 @@ class CommandLine(unittest.TestCase):
         code, _, err = self.run_main("check", request, "--config", self.tmp / "missing.json", "-o", out)
         self.assertEqual(code, script.EXIT_USAGE)
         self.assertIn("No such file", err)
-        # A broken config never gives a tfvars file.
         self.assertFalse(out.exists())
 
     def test_expiry_with_a_time_of_day_is_refused(self):
-        # YAML reads "2026-12-30 10:00:00" as a date with a time. Only whole days are allowed.
         errors = check(with_(expires_at=dt.datetime(2026, 12, 30, 10, 0)))[1]
         self.assertEqual(len(errors), 1)
         self.assertTrue(errors[0].startswith("expires_at: "), errors)
@@ -330,7 +326,6 @@ class CommandLine(unittest.TestCase):
 
     @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
     def test_good_yaml_with_unquoted_date(self):
-        # YAML turns an unquoted date into a date object; that must work too.
         text = "\n".join(f"{k}: {v}" for k, v in GOOD.items())
         code, out, err = self.run_main("check", self.write("r.yaml", text), "--today", TODAY)
         self.assertEqual(code, script.EXIT_OK, err)
@@ -379,14 +374,11 @@ class StateKey(unittest.TestCase):
         names = ["dev-a", "dev-a-b", "dev-ab", "test-a", "dev-a1", "dev-a-1", "test-dev-a"]
         keys = {script.state_key(n) for n in names}
         self.assertEqual(len(keys), len(names))
-        # No key is a prefix of another, so one VM's lock file
-        # (<key>.tflock) can never be another VM's state.
         for a in keys:
             for b in keys - {a}:
                 self.assertFalse(b.startswith(a))
 
     def test_same_name_gives_same_key(self):
-        # An extension of the same VM must find the same state again.
         later = with_(expires_at="2027-01-15", cpu=4)
         self.assertEqual(script.state_key(GOOD["name"]), script.state_key(later["name"]))
 
@@ -425,7 +417,6 @@ class StateKey(unittest.TestCase):
         self.assertEqual((code, out), (script.EXIT_OK, "vm-requests/test-db-1/terraform.tfstate\n"))
 
     def test_cli_works_for_an_expired_request(self):
-        # The key is needed to destroy a VM after its expiry date has passed.
         path = self.write("r.json", json.dumps(with_(expires_at="2020-01-01")))
         code, out, _ = self.run_main("state-key", path)
         self.assertEqual((code, out), (script.EXIT_OK, "vm-requests/dev-kafka-test/terraform.tfstate\n"))
@@ -539,7 +530,6 @@ class IssueForm(unittest.TestCase):
         self.assertIn("disk_gb: missing", check(request, ticket="GH-5")[1])
 
     def test_field_repeated_inside_another_is_rejected(self):
-        # Someone types "### CPU cores" into the reason to override the CPU field.
         body = ISSUE_BODY.replace("Kafka upgrade test.", "Kafka\n\n### CPU cores\n\n16")
         with self.assertRaises(script.UsageError):
             script.parse_issue_body(body)
@@ -586,7 +576,6 @@ class IssueForm(unittest.TestCase):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     code = script.main(["from-issue", str(path), "-o", str(out)])
-                # A usage error with one line of text, never a traceback: the workflow posts this text on the issue.
                 self.assertEqual(code, script.EXIT_USAGE)
                 self.assertTrue(err.getvalue().startswith("error: "), err.getvalue())
                 self.assertEqual(len(err.getvalue().splitlines()), 1)

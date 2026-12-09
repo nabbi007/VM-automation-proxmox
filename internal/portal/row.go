@@ -13,28 +13,23 @@ import (
 	"github.com/nabbi007/VM-automation-proxmox/internal/netbox"
 )
 
-// WarnDays is the yellow window. The same number of days as the warning
-// comment on the request issue (scripts/expiry_warning.py, DEFAULT_DAYS).
 const WarnDays = 7
 
 const dash = "—"
 
-// The states of a VM, and the colour of its row.
 const (
-	stateOK      = "ok"      // green: more than WarnDays days left
-	stateSoon    = "soon"    // yellow: WarnDays days or fewer
-	stateExpired = "expired" // red
-	stateUnknown = "unknown" // grey: no valid expiry date
+	stateOK      = "ok"
+	stateSoon    = "soon"
+	stateExpired = "expired"
+	stateUnknown = "unknown"
 )
 
-// The ticket of a VM that was requested with an issue: GH-<issue number>.
 var ticketRE = regexp.MustCompile(`^GH-([1-9][0-9]{0,9})$`)
 
-// Row is one VM, as the portal shows it.
 type Row struct {
 	ID          int
 	Name        string
-	Owner       string // "" if not known
+	Owner       string
 	IP          string
 	CPU         *int
 	RAMMB       *int
@@ -42,24 +37,21 @@ type Row struct {
 	VLAN        *int
 	CreatedAt   string
 	ExpiresAt   string
-	DaysLeft    *int // nil without a valid expiry date
+	DaysLeft    *int
 	State       string
-	IssueNumber int    // 0 if the ticket is not GH-<number>
-	Ticket      string // the ticket as NetBox has it
+	IssueNumber int
+	Ticket      string
 	Status      string
-	Other       []Field // the other custom fields, by name
+	Other       []Field
 }
 
-// Field is one NetBox custom field.
 type Field struct {
 	Name  string
 	Value string
 }
 
-// Expired says whether the VM is past its expiry date.
 func (r Row) Expired() bool { return r.State == stateExpired }
 
-// stateOf: expired from the day after expires_at on, like the daily expiry job.
 func stateOf(daysLeft *int) string {
 	switch {
 	case daysLeft == nil:
@@ -72,7 +64,6 @@ func stateOf(daysLeft *int) string {
 	return stateOK
 }
 
-// text is the value if it is a string with something in it, else "".
 func text(value any) string {
 	if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
 		return s
@@ -80,7 +71,6 @@ func text(value any) string {
 	return ""
 }
 
-// show is a NetBox value as text, as it is. Nothing and "" are a dash.
 func show(value any) string {
 	switch v := value.(type) {
 	case nil:
@@ -105,7 +95,6 @@ func show(value any) string {
 	return string(data)
 }
 
-// whole is a NetBox number (vcpus can be "2.00" or 2.0) as an int, or nil.
 func whole(value any) *int {
 	var raw string
 	switch v := value.(type) {
@@ -124,8 +113,6 @@ func whole(value any) *int {
 	return &n
 }
 
-// parseDate accepts "YYYY-MM-DD" (what Terraform writes) or a full ISO
-// datetime, like scripts/netbox_expired_vms.py. The date is at 00:00 UTC.
 func parseDate(value any) (time.Time, bool) {
 	s, ok := value.(string)
 	if !ok {
@@ -143,13 +130,11 @@ func parseDate(value any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// dateOf is the UTC date of t, at 00:00 UTC.
 func dateOf(t time.Time) time.Time {
 	year, month, day := t.UTC().Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 }
 
-// daysBetween counts the days from one date to another. Both are at 00:00 UTC.
 func daysBetween(from, to time.Time) int {
 	return int(to.Unix()/86400 - from.Unix()/86400)
 }
@@ -208,7 +193,6 @@ func makeRow(vm netbox.VM, today time.Time, vlans []VLAN) Row {
 	return row
 }
 
-// sortRows: soonest expiry first; VMs without a valid date last.
 func sortRows(rows []Row) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
@@ -222,7 +206,6 @@ func sortRows(rows []Row) {
 	})
 }
 
-// num is a number, or a dash if it is not known.
 func num(n *int) string {
 	if n == nil {
 		return dash
@@ -230,7 +213,6 @@ func num(n *int) string {
 	return strconv.Itoa(*n)
 }
 
-// gib shows MiB as GiB. NetBox 4 keeps memory and disk in MiB.
 func gib(mb *int) string {
 	if mb == nil {
 		return dash
@@ -258,11 +240,6 @@ func daysText(row Row) string {
 	return strconv.Itoa(*row.DaysLeft)
 }
 
-// cell is one markdown table cell, safe to show, like cell() in
-// scripts/vm_expiry_issue.py. Values come from NetBox and could hold
-// anything. A code span keeps markdown, HTML and @mentions from being
-// rendered (so nobody is pinged). Backticks are removed so the span cannot
-// be closed early, and "|" is escaped so the table cannot be split.
 func cell(value string) string {
 	if value == "" {
 		return dash

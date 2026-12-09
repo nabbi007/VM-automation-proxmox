@@ -72,11 +72,6 @@ def parse_time(value) -> dt.datetime | None:
         return None
 
 
-###############################################################################
-# The checks
-###############################################################################
-
-
 def check_approver(
     sender: str,
     owner: str,
@@ -116,11 +111,10 @@ def find_command(comments: list[dict], owner: str, approved_at: dt.datetime | No
             "A senior must add the label again to approve the new text"
         )
     command = COMMAND_RE.search(comment["body"])
-    assert command is not None  # find_command keeps only comments that match COMMAND_RE
+    assert command is not None
     args = command.group(1)
     match = DAYS_RE.fullmatch(args)
     if not match or not 1 <= int(match.group(1)) <= MAX_DAYS_FROM_TODAY:
-        # Shown in a code span: no backticks, one line, short.
         shown = " ".join(("/extend " + args).split()).replace("`", "'")[:40]
         raise Refused(
             f"`{shown}` is not valid. Use a whole number of days from 1 to "
@@ -142,11 +136,6 @@ def new_date(current: dt.date, days: int, today: dt.date) -> dt.date:
     return date
 
 
-###############################################################################
-# NetBox
-###############################################################################
-
-
 class NetBox(nbx.NetBox):
     def vms_by_ticket(self, ticket: str) -> list[dict]:
         query = urllib.parse.urlencode({"cf_managed_by": "terraform", "cf_ticket": ticket, "limit": 100})
@@ -156,7 +145,6 @@ class NetBox(nbx.NetBox):
             page = self._request("GET", url)
             vms.extend(page.get("results", []))
             url = page.get("next")
-        # Double check: never act on a VM the server filter should have excluded.
         return [
             v
             for v in vms
@@ -165,7 +153,6 @@ class NetBox(nbx.NetBox):
         ]
 
     def set_expires_at(self, vm_id: int, date: dt.date) -> dict:
-        # NetBox merges custom_fields on PATCH: the other fields are kept.
         return self._request(
             "PATCH", f"{self.base}{nbx.VM_PATH}{vm_id}/", {"custom_fields": {"expires_at": date.isoformat()}}
         )
@@ -179,11 +166,6 @@ def find_vm(nb: NetBox, ticket: str) -> dict:
             "so it is not clear which one to extend. NOC must check NetBox"
         )
     return vms[0]
-
-
-###############################################################################
-# The run
-###############################################################################
 
 
 def extend(event: dict, gh: Issues, nb: NetBox | None, approvers: str | None, today: dt.date) -> tuple[int, str]:
@@ -252,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         event = json.loads(args.event.read_text(encoding="utf-8"))
         number = int(event["issue"]["number"])
-        event["issue"]["user"]["login"], event["sender"]["login"]  # both must exist
+        event["issue"]["user"]["login"], event["sender"]["login"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"error: {args.event}: not a GitHub issues event: {e}", file=sys.stderr)
         return EXIT_ERROR

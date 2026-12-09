@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "vm-extend.yml"
-TODAY = "2026-12-01"  # latest allowed date: 2027-03-01
+TODAY = "2026-12-01"
 
 
 class Extend(ServerCase):
@@ -72,8 +72,6 @@ class Extend(ServerCase):
         self.assertNotIn("extend-approved", FakeGitHub.labels(42))
         return last
 
-    # --- extended -----------------------------------------------------------
-
     def test_extends_expires_at_in_netbox(self):
         FakeGitHub.add_comment(42, "/extend 30", login="alice")
         code, out, err = self.run_extend()
@@ -85,7 +83,7 @@ class Extend(ServerCase):
         self.assertEqual(patch["auth"], f"Token {NB_TOKEN}")
         cf = FakeNetBox.by_id(7)["custom_fields"]
         self.assertEqual((cf["ticket"], cf["managed_by"], cf["created_at"]), ("GH-42", "terraform", "2026-11-01"))
-        self.assertEqual(self.expires_at(8), "2026-12-08")  # the other VM is untouched
+        self.assertEqual(self.expires_at(8), "2026-12-08")
         [comment] = FakeGitHub.bot_comments(42)
         self.assertIn(
             "Extended `dev-kafka-test`: `expires_at` is now **2027-01-07** "
@@ -119,8 +117,6 @@ class Extend(ServerCase):
         FakeGitHub.add_comment(42, "/extend 30", login="alice")
         self.assertEqual(self.run_extend()[0], script.EXIT_OK)
         self.assertEqual(self.expires_at(), "2026-12-25")
-
-    # --- refused ------------------------------------------------------------
 
     def test_refused_more_than_ninety_days_from_today(self):
         FakeNetBox.by_id(7)["custom_fields"]["expires_at"] = "2027-02-15"
@@ -234,8 +230,6 @@ class Extend(ServerCase):
         FakeGitHub.add_comment(42, "/extend 30", login="alice")
         self.assertRefused("this is not a `vm-request` issue")
 
-    # --- errors and other labels --------------------------------------------
-
     def test_netbox_outage_changes_nothing(self):
         FakeGitHub.add_comment(42, "/extend 30", login="alice")
         FakeNetBox.fail_with = 503
@@ -265,8 +259,6 @@ class Extend(ServerCase):
         self.assertEqual(self.expires_at(), "2026-12-08")
 
     def test_label_that_cannot_be_removed_is_an_error(self):
-        # The date was changed and the comment posted. If the label then stays, the run must not look fine:
-        # the label still says "approved" for the next /extend.
         FakeGitHub.add_comment(42, "/extend 30", login="alice")
         FakeGitHub.fail_on = ("DELETE", "/labels/", 500)
         code, _, err = self.run_extend()
@@ -307,7 +299,6 @@ class NewDate(unittest.TestCase):
         self.assertEqual(
             script.parse_time("2026-12-01T06:00:00Z"), dt.datetime(2026, 12, 1, 6, 0, tzinfo=dt.timezone.utc)
         )
-        # No time, or text that is not a time, is "unknown", never an error.
         for bad in (None, 1764568800, "", "yesterday", "2026-13-01T00:00:00Z"):
             self.assertIsNone(script.parse_time(bad), bad)
 
@@ -317,15 +308,14 @@ class NewDate(unittest.TestCase):
         self.assertEqual(script.new_date(dt.date(2026, 11, 30), 2, today), dt.date(2026, 12, 2))
         self.assertEqual(script.new_date(dt.date(2027, 2, 28), 1, today), dt.date(2027, 3, 1))
         with self.assertRaises(script.Refused):
-            script.new_date(dt.date(2026, 11, 30), 1, today)  # lands on today: not after today
+            script.new_date(dt.date(2026, 11, 30), 1, today)
         with self.assertRaises(script.Refused):
             script.new_date(dt.date(2027, 3, 1), 1, today)
 
 
 @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
-    # Set in setUpClass.
-    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
+    wf: dict[str | bool, Any]
     job: dict[str, Any]
 
     @classmethod
@@ -352,7 +342,7 @@ class Workflow(unittest.TestCase):
             },
         )
         self.assertIn('scripts/vm_extend.py "$GITHUB_EVENT_PATH"', step["run"])
-        self.assertNotIn("${{", step["run"])  # nothing from the event is pasted into the shell
+        self.assertNotIn("${{", step["run"])
         self.assertIn("pipefail", step["shell"])
 
     def test_permissions_and_concurrency(self):

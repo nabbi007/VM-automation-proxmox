@@ -51,15 +51,8 @@ PRE_COMMIT = REPO / ".pre-commit-config.yaml"
 
 GITLEAKS = shutil.which("gitleaks")
 
-# The rules that .gitleaks.toml adds to gitleaks' own.
 OWN_RULES = ["proxmox-api-token", "netbox-v1-token", "netbox-v2-token", "slack-incoming-webhook"]
-# Rules of gitleaks itself that report a made-up value of the tests.
 DEFAULT_RULES = {"generic-api-key", "aws-access-token"}
-
-
-###############################################################################
-# Reading .gitleaks.toml
-###############################################################################
 
 
 def config_text() -> str:
@@ -101,7 +94,7 @@ def literal(regex: str) -> str | None:
     if not (regex.startswith("^") and regex.endswith("$")):
         return None
     body = regex[1:-1]
-    if re.search(r"[\\.]", body.replace("\\.", "")):  # a "." that is not escaped, or another escape
+    if re.search(r"[\\.]", body.replace("\\.", "")):
         return None
     text = body.replace("\\.", ".")
     return text if re.fullmatch(r"[A-Za-z0-9@!=/_.-]+", text) else None
@@ -128,17 +121,11 @@ def fake_tokens() -> dict[str, tuple[str, str]]:
     }
 
 
-###############################################################################
-# .gitleaks.toml
-###############################################################################
-
-
 class Config(unittest.TestCase):
     def test_it_extends_the_default_rules_and_adds_four(self):
         text = config_text()
         self.assertRegex(text, r"(?m)^\[extend\]\nuseDefault = true$")
         self.assertEqual(re.findall(r'(?m)^id = "([\w-]+)"$', text), OWN_RULES)
-        # No rule of gitleaks itself is turned off.
         self.assertNotIn("disabledRules", text)
 
     def test_every_allowlist_is_one_exact_path_and_exact_values(self):
@@ -147,18 +134,14 @@ class Config(unittest.TestCase):
         for entry in lists:
             with self.subTest(allowlist=entry["description"]):
                 self.assertTrue(entry["description"])
-                # Both the path and the value must match, never one of them alone.
                 self.assertEqual(entry["condition"], "AND")
-                # Without targetRules gitleaks takes the allowlist as a global one and skips the whole file.
                 self.assertTrue(entry["rules"])
                 self.assertLessEqual(set(entry["rules"]), set(OWN_RULES) | DEFAULT_RULES)
-                # One file, by its full path: not a folder and not a pattern.
                 self.assertEqual(len(entry["paths"]), 1)
                 path = literal(entry["paths"][0])
                 self.assertIsNotNone(path, entry["paths"][0])
                 assert path is not None
                 self.assertTrue((REPO / path).is_file(), path)
-                # Full values, each of them really in that file.
                 self.assertTrue(entry["regexes"])
                 text = (REPO / path).read_text(encoding="utf-8")
                 for regex in entry["regexes"]:
@@ -175,11 +158,9 @@ class Config(unittest.TestCase):
 
     def test_there_is_no_other_kind_of_allowlist(self):
         text = config_text()
-        # The old "[allowlist]" table and allowlists inside a rule have other rules: only the form above is used.
         self.assertNotRegex(text, r"(?m)^\[+(?:allowlist|rules\.allowlists?)\]+$")
         self.assertEqual(text.count("[[allowlists]]"), len(re.findall(r"(?m)^targetRules = \[", text)))
         self.assertEqual(text.count("[[allowlists]]"), len(re.findall(r'(?m)^condition = "AND"$', text)))
-        # Nothing is left out by commit, by stop word or by a pattern on the whole line.
         self.assertNotRegex(text, r"(?m)^(?:commits|stopwords|regexTarget)\b")
         self.assertFalse((REPO / ".gitleaksignore").exists())
 
@@ -196,11 +177,6 @@ class Config(unittest.TestCase):
             self.assertNotIn(secret, text, rule)
 
 
-###############################################################################
-# The pinned version: CI, pre-commit, Makefile
-###############################################################################
-
-
 class Pins(unittest.TestCase):
     def test_makefile_has_the_secrets_target(self):
         text = (REPO / "Makefile").read_text(encoding="utf-8")
@@ -213,8 +189,7 @@ class Pins(unittest.TestCase):
     @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_ci_scans_the_full_history_on_every_push_to_main_and_every_pull_request(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        triggers = workflow[True]  # YAML reads the key "on" as true
-        # No "paths" and no "branches-ignore": a secret can be in any file.
+        triggers = workflow[True]
         self.assertEqual(triggers["push"], {"branches": ["main"]})
         self.assertIn("pull_request", triggers)
         self.assertFalse(triggers["pull_request"])
@@ -230,15 +205,13 @@ class Pins(unittest.TestCase):
         steps = job["steps"]
         checkout = steps[0]
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
-        self.assertEqual(checkout["with"]["fetch-depth"], 0)  # every commit, not only the last one
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
         runs = [step.get("run", "") for step in steps]
         scan = next(run for run in runs if run.startswith("gitleaks git "))
         self.assertIn("--config .gitleaks.toml", scan)
-        self.assertIn("--redact", scan)  # a found secret must not be printed into the log
-        # Any finding fails: the exit code is not changed, and no finding is left out.
+        self.assertIn("--redact", scan)
         for option in ("--exit-code", "--baseline-path", "--log-opts", "--enable-rule", "|| true"):
             self.assertNotIn(option, scan)
-        # The tests of the rules run with the real gitleaks, and may not be skipped.
         tests = next(step for step in steps if "test_secret_scan.py" in step.get("run", ""))
         self.assertEqual(tests["env"], {"VM_GITLEAKS": "require"})
 
@@ -252,7 +225,6 @@ class Pins(unittest.TestCase):
                 steps = workflow["jobs"][job_id]["steps"]
                 names = [step.get("name") for step in steps]
                 install = steps[names.index("Install gitleaks")]["run"].splitlines()
-                # The release file of that version, from the gitleaks repository: not "latest", not a script.
                 self.assertIn(
                     'curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/'
                     'v${GITLEAKS_VERSION}/${archive}" -o "$RUNNER_TEMP/${archive}"',
@@ -260,11 +232,9 @@ class Pins(unittest.TestCase):
                 )
                 check = 'echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict'
                 self.assertIn(check, install)
-                # Checked before it is unpacked or run.
                 unpack = next(i for i, line in enumerate(install) if line.startswith("tar "))
                 self.assertLess(install.index(check), unpack)
                 self.assertNotIn("gitleaks/gitleaks-action", str(steps))
-                # In "make check" nothing may be skipped, and "make secrets" needs the full history.
                 self.assertEqual(steps[0]["with"]["fetch-depth"], 0)
         before = "\n".join(step.get("run", "") for step in workflow["jobs"]["make-check"]["steps"])
         self.assertIn("gitleaks version", before.split("make check")[0])
@@ -275,7 +245,6 @@ class Pins(unittest.TestCase):
         config = yaml.safe_load(text)
         [repo] = [r for r in config["repos"] if r["repo"] == "https://github.com/gitleaks/gitleaks"]
         self.assertEqual([hook["id"] for hook in repo["hooks"]], ["gitleaks"])
-        # Pinned to a commit, with the version in a comment, like the actions in the workflows.
         self.assertRegex(repo["rev"], r"^[0-9a-f]{40}$")
         pinned = re.search(r"(?m)^\s*rev: [0-9a-f]{40} # frozen: v(\d+\.\d+\.\d+)$", text)
         self.assertIsNotNone(pinned)
@@ -284,11 +253,6 @@ class Pins(unittest.TestCase):
         self.assertEqual(pinned.group(1), workflow["env"]["GITLEAKS_VERSION"])
 
 
-###############################################################################
-# secret_scan.py with a stub gitleaks
-###############################################################################
-
-# Writes what it was asked and the files it sees, then answers as the test tells it to.
 STUB = """#!/bin/sh
 {
   printf 'ARGS %s\\n' "$*"
@@ -364,23 +328,21 @@ class WithStub(GitCase):
         self.assertIn("    stub: dir scanned", out)
         tree, history = self.calls()
         common = "--no-banner --no-color --redact --verbose --exit-code 3"
-        # The tree is a copy in a temp directory, with its own copy of the config.
         self.assertRegex(tree[0], rf"^ARGS dir \. --config \S+secret-scan-\S+{os.sep}\.gitleaks\.toml {common}$")
         self.assertEqual(history[0], f"ARGS git . --config {self.repo / '.gitleaks.toml'} {common}")
         self.assertEqual(tree[1:], ["./.gitignore", "./.gitleaks.toml", "./docs/kept.txt"])
-        # The copy is removed again.
         copy = Path(tree[0].split()[4]).parent
         self.assertFalse(copy.exists())
 
     def test_the_tree_is_what_a_commit_could_hold(self):
         self.write("docs/gone.txt", "old\n")
         self.commit("second")
-        (self.repo / "docs" / "gone.txt").unlink()  # tracked but deleted: not there
-        self.write("new.txt", "not added yet\n")  # new, not ignored: scanned
-        self.write("docs/kept.txt", "changed\n")  # changed, not committed: the file as it is now
-        self.write("ignored.env", "TOKEN=real\n")  # ignored: not scanned
-        self.write("cache/big.bin", "x\n")  # in an ignored folder: not scanned
-        self.git("rm", "-q", "--cached", ".gitleaks.toml")  # no longer tracked, and not ignored: still scanned
+        (self.repo / "docs" / "gone.txt").unlink()
+        self.write("new.txt", "not added yet\n")
+        self.write("docs/kept.txt", "changed\n")
+        self.write("ignored.env", "TOKEN=real\n")
+        self.write("cache/big.bin", "x\n")
+        self.git("rm", "-q", "--cached", ".gitleaks.toml")
         seen: dict[str, str] = {}
 
         def keep(binary, cwd, *args):
@@ -418,11 +380,9 @@ class WithStub(GitCase):
                 self.assertIn(f"gitleaks: SECRETS FOUND in {where}.", out)
                 self.assertIn("rotate it first, then remove it. See docs/RUNBOOK.md, section 15.", out)
                 self.assertNotIn("no secrets found", out)
-                # Both scans always run: a secret in the tree does not hide one in the history.
                 self.assertEqual([call[0].split()[1] for call in self.calls()], ["dir", "git"])
 
     def test_a_gitleaks_that_stops_is_an_error_not_a_pass(self):
-        # 1 is what gitleaks exits with for a broken config file.
         for env in ({"STUB_DIR_EXIT": "1"}, {"STUB_GIT_EXIT": "1"}, {"STUB_GIT_EXIT": "126", "STUB_QUIET": "1"}):
             with self.subTest(env=env):
                 code, out, err = self.run_stub(**env)
@@ -461,7 +421,7 @@ class WithStub(GitCase):
         self.assertIn("shallow clone, so the git history is not complete", err)
         self.assertIn("git fetch --unshallow", err)
         self.assertNotIn("no secrets found", out)
-        self.assertEqual([call[0].split()[1] for call in self.calls()], ["dir"])  # the history was not scanned
+        self.assertEqual([call[0].split()[1] for call in self.calls()], ["dir"])
 
     def test_a_directory_that_is_not_a_git_repository(self):
         shutil.rmtree(self.repo / ".git")
@@ -490,11 +450,6 @@ class WithStub(GitCase):
         binary = str(self.tmp / "bin" / "gitleaks")
         tree.assert_called_once_with(binary, REPO)
         history.assert_called_once_with(binary, REPO)
-
-
-###############################################################################
-# The rules and allowlists with the real gitleaks
-###############################################################################
 
 
 class RealGitleaks(GitCase):
@@ -567,7 +522,6 @@ class RealGitleaks(GitCase):
         self.assertEqual(rules, {"github.env": "github-pat", "key.pem": "private-key"})
 
     def test_a_commit_sha_is_not_taken_for_a_netbox_token(self):
-        # Every action in the workflows is pinned to 40 hex characters.
         sha = fake_tokens()["netbox-v1-token"][1]
         files = {
             "workflow.yml": f"      - uses: actions/checkout@{sha} # v4.4.0\n    env:\n      ACTIONLINT_SHA: {sha}\n",
@@ -580,7 +534,6 @@ class RealGitleaks(GitCase):
         paths = [literal(entry["paths"][0]) or "" for entry in lists]
         self.assertIn("terraform/terraform.tfvars.example", paths)
         self.assertIn("scripts/tests/fakes.py", paths)
-        # Each allowlisted file as it is in the repository, at its own path.
         files = {path: (REPO / path).read_text(encoding="utf-8") for path in paths}
         self.assertEqual(self.found(files), set())
 
@@ -589,7 +542,6 @@ class RealGitleaks(GitCase):
             path = literal(entry["paths"][0]) or ""
             with self.subTest(path=path):
                 text = (REPO / path).read_text(encoding="utf-8")
-                # Beside it, in a folder of the same name elsewhere, and under a name that only starts the same.
                 others = [f"{Path(path).parent}/copy-{Path(path).name}", f"elsewhere/{path}", f"{path}.bak"]
                 found = self.found({other: text for other in others})
                 secrets = {literal(regex) for regex in entry["regexes"]}
@@ -603,13 +555,11 @@ class RealGitleaks(GitCase):
                 text = (REPO / path).read_text(encoding="utf-8")
                 added = "".join(f"{line}\n" for line, _ in tokens.values())
                 found = {(rule, secret) for _, rule, secret in self.found({path: text + added})}
-                # The new values, and still none of the allowlisted ones. (gitleaks' own Slack rule may report too.)
                 own = {(rule, secret) for rule, secret in found if rule in OWN_RULES}
                 self.assertEqual(own, {(rule, secret) for rule, (_, secret) in tokens.items()})
                 self.assertLessEqual({secret for _, secret in found}, {secret for _, secret in tokens.values()})
 
     def test_this_repository_has_no_secrets(self):
-        # The same as "make secrets": the working tree and the full git history.
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = script.main([])
@@ -627,7 +577,6 @@ class RealGitleaks(GitCase):
         self.assertNotIn(secret.split("=")[1], out)
 
     def test_the_script_leaves_out_files_that_git_ignores(self):
-        # Like terraform/terraform.tfvars: the real settings of the person who runs it.
         self.write("ignored.env", fake_tokens()["netbox-v1-token"][0] + "\n")
         code, out, _ = self.run_main()
         self.assertEqual(code, script.EXIT_OK, out)
@@ -638,7 +587,6 @@ class RealGitleaks(GitCase):
         self.commit("add the alert settings")
         (self.repo / "alerts.env").unlink()
         self.commit("remove them again")
-        # And one on a branch that is not checked out.
         self.git("checkout", "-q", "-b", "side")
         self.write("netbox.env", fake_tokens()["netbox-v2-token"][0] + "\n")
         self.commit("on a branch")

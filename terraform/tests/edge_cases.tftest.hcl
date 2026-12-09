@@ -1,7 +1,3 @@
-# Plan-time checks and failure cases, with mocked providers.
-# Kept apart from vm.tftest.hcl so every run here starts from empty state:
-# these runs must see a fresh IP allocation, not one left by an earlier apply.
-
 mock_provider "proxmox" {}
 
 mock_provider "netbox" {
@@ -37,10 +33,6 @@ variables {
   netbox_cluster_name = "proxmox-test"
 }
 
-# Failure cases first: they only plan, so they never leave an IP in state.
-
-# NetBox returns a /32 instead of the prefix's /24, e.g. the prefix is set up
-# wrong. cloud-init would then get a broken netmask, so the VM must not be built.
 run "rejects_ip_with_wrong_mask" {
   command = plan
 
@@ -56,7 +48,6 @@ run "rejects_ip_with_wrong_mask" {
   expect_failures = [proxmox_virtual_environment_vm.this]
 }
 
-# The gateway was not reserved in NetBox and got handed out as a VM IP.
 run "rejects_ip_equal_to_gateway" {
   command = plan
 

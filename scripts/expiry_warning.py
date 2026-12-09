@@ -61,11 +61,6 @@ def issue_number(ticket) -> int | None:
     return int(match.group(1)) if match else None
 
 
-###############################################################################
-# find: NetBox -> JSON
-###############################################################################
-
-
 def find_expiring(vms: list[dict], today: dt.date, days: int) -> tuple[list[dict], list[dict]]:
     """(expiring rows, VMs with an unreadable expires_at). Sorted by date, then name."""
     last = today + dt.timedelta(days=days)
@@ -108,11 +103,6 @@ def cmd_find(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-###############################################################################
-# post: JSON -> GitHub comments
-###############################################################################
-
-
 class Issues(GitHub):
     """The GitHub calls both expiry_warning.py and vm_extend.py need."""
 
@@ -134,7 +124,7 @@ class Issues(GitHub):
         try:
             self._request("DELETE", f"{self.base}/issues/{number}/labels/{label}")
         except GitHubError as e:
-            if "HTTP 404" not in str(e):  # already gone
+            if "HTTP 404" not in str(e):
                 raise
 
 
@@ -223,11 +213,6 @@ def cmd_post(args: argparse.Namespace) -> int:
             print(f"error: {row['name']}: {e}", file=sys.stderr)
             code = EXIT_ERROR
     return code
-
-
-###############################################################################
-# CLI
-###############################################################################
 
 
 def main(argv: list[str] | None = None) -> int:

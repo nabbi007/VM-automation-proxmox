@@ -68,8 +68,6 @@ KIND = ReportKind(
 )
 DISK_KEYS = re.compile(r"^(scsi|virtio|sata|ide)[0-9]+$")
 FIELDS = ("cpu", "ram", "disk", "ip")
-# The order of the rows in the issue. "ip_prefix" is reported instead of "ip"
-# when only the prefix length differs.
 ROW_ORDER = (*FIELDS, "ip_prefix")
 FIELD_LABELS = {"cpu": "CPU", "ram": "RAM", "disk": "Disk size", "ip": "IP address", "ip_prefix": "IP prefix length"}
 
@@ -86,11 +84,6 @@ class ReportError(Exception):
     pass
 
 
-###############################################################################
-# Proxmox (GET only)
-###############################################################################
-
-
 class Proxmox:
     def __init__(self, endpoint: str, token: str, insecure: bool = False, timeout: float = 30.0):
         self.base = endpoint.rstrip("/")
@@ -101,7 +94,6 @@ class Proxmox:
         self.timeout = timeout
 
     def get(self, path: str):
-        # Only the path goes into error messages: the host is a secret in CI.
         try:
             resp = http_get(
                 f"{self.base}/api2/json{path}",
@@ -134,11 +126,6 @@ class Proxmox:
 def tags(value) -> set[str]:
     """Proxmox tags: "expires-2026-12-30;terraform" (also "," or " " separated)."""
     return {t.strip().lower() for t in re.split(r"[;, ]+", str(value or "")) if t.strip()}
-
-
-###############################################################################
-# The values on each side
-###############################################################################
 
 
 def size_mib(text: str) -> float | None:
@@ -218,11 +205,6 @@ def show(field: str, value) -> str:
     return str(value)
 
 
-###############################################################################
-# The comparison
-###############################################################################
-
-
 def problem(vm: str, kind: str, message: str, **extra) -> dict:
     return {"vm": vm, "kind": kind, "message": f"{vm}: {message}", **extra}
 
@@ -231,7 +213,6 @@ def compare(netbox_vms: list[dict], proxmox_vms: list[dict], config_of) -> list[
     """All problems, sorted by VM name. config_of(pve_vm) returns the VM's Proxmox config."""
     nb_by_name: dict[str, list[dict]] = {}
     for vm in netbox_vms:
-        # Double check: never compare a VM the server filter should have excluded.
         if (vm.get("custom_fields") or {}).get("managed_by") == TAG:
             nb_by_name.setdefault(str(vm.get("name")), []).append(vm)
     pve_by_name: dict[str, list[dict]] = {}
@@ -289,9 +270,6 @@ def compare(netbox_vms: list[dict], proxmox_vms: list[dict], config_of) -> list[
         nb_vm, pve_vm = nb[0], pve[0]
         ids = {"netbox_id": nb_vm.get("id"), "vmid": pve_vm.get("vmid"), "node": pve_vm.get("node")}
         config = config_of(pve_vm)
-        # The VM's own config, not the cluster list: Proxmox drops the "tags"
-        # key from the config when the last tag is removed, and the cluster
-        # list is a cache that can lag behind.
         if TAG not in tags(config.get("tags")):
             found.append(
                 problem(
@@ -369,11 +347,6 @@ def cmd_check(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return EXIT_DRIFT if problems else EXIT_OK
-
-
-###############################################################################
-# The report issue
-###############################################################################
 
 
 def load_report(path: Path) -> dict:
@@ -486,11 +459,6 @@ def cmd_issue(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_ERROR
     return EXIT_OK
-
-
-###############################################################################
-# CLI
-###############################################################################
 
 
 def main(argv: list[str] | None = None) -> int:

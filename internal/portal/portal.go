@@ -1,17 +1,3 @@
-// Package portal is the VM portal: every Terraform-managed VM in NetBox, in
-// one table.
-//
-// A small internal web page for people who want to see the VMs without
-// opening NetBox. It shows, for every VM with managed_by = terraform: name,
-// owner, IP, CPU, RAM, disk, VLAN, created and expiry dates, days left and a
-// link to the VM's request issue. Rows are green with more than 7 days left,
-// yellow with 7 or fewer, red when expired. One page per VM shows all its
-// details.
-//
-// The portal only reads NetBox, and never changes or deletes a VM. On an
-// expired VM, "Request delete" opens a GitHub issue with the label vm-delete
-// that asks NOC to remove it (docs/RUNBOOK.md, section 9). It opens at most
-// one open request per VM.
 package portal
 
 import (
@@ -40,8 +26,6 @@ import (
 //go:embed templates/*.html static/portal.css
 var files embed.FS
 
-// One label for every delete request. The body starts with the marker and the
-// NetBox ID of the VM, so an open request for a VM can be found again.
 const (
 	deleteLabel  = "vm-delete"
 	deleteMarker = "<!-- vm-delete vm="
@@ -57,30 +41,23 @@ var (
 	vmIDRE         = regexp.MustCompile(`^[0-9]+$`)
 )
 
-// maxForm is the largest form the portal reads. Its own form is one token.
 const maxForm = 16 * 1024
 
 const contentSecurityPolicy = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
-// UTCToday is today's date in UTC. The expiry jobs run in UTC, so the portal
-// counts the days the same way.
 func UTCToday() time.Time {
 	return dateOf(time.Now())
 }
 
-// Options is what a Server is made from.
 type Options struct {
-	Settings Settings
-	VLANs    []VLAN           // from LoadVLANs
-	Today    func() time.Time // default UTCToday
-	// Hosts are the names, besides 127.0.0.1 and localhost, that the portal
-	// answers to: the address it listens on.
+	Settings      Settings
+	VLANs         []VLAN
+	Today         func() time.Time
 	Hosts         []string
-	NetBoxTimeout time.Duration // default netbox.DefaultTimeout
-	GitHubTimeout time.Duration // default github.DefaultTimeout
+	NetBoxTimeout time.Duration
+	GitHubTimeout time.Duration
 }
 
-// Server is the portal. Its Handler serves the pages.
 type Server struct {
 	settings  Settings
 	vlans     []VLAN
@@ -88,47 +65,35 @@ type Server struct {
 	hosts     map[string]bool
 	formToken string
 	netbox    *netbox.Client
-	github    *github.Client // nil if "Request delete" is off
+	github    *github.Client
 	pages     map[string]*template.Template
 	css       []byte
 	handler   http.Handler
-	// One "Request delete" at a time: two clicks at once must not both find
-	// "no open request" and then both open one.
-	deleting sync.Mutex
+	deleting  sync.Mutex
 }
 
-// problem is an answer that is not a page: NetBox or GitHub could not be read
-// or written (what is set), or the request was wrong. The text is safe to show.
 type problem struct {
 	status  int
 	what    string
 	message string
 }
 
-// New makes a portal. Every portal has its own form token.
 func New(options Options) (*Server, error) {
 	s := &Server{
 		settings: options.Settings,
 		vlans:    options.VLANs,
 		today:    options.Today,
-		// Only answer to the names this machine is reached by. A web page
-		// elsewhere cannot then read the portal through a DNS name that
-		// points to 127.0.0.1.
-		hosts: map[string]bool{"127.0.0.1": true, "localhost": true},
-		pages: map[string]*template.Template{},
+		hosts:    map[string]bool{"127.0.0.1": true, "localhost": true},
+		pages:    map[string]*template.Template{},
 	}
 	if s.today == nil {
 		s.today = UTCToday
 	}
 	for _, host := range options.Hosts {
-		// 0.0.0.0 is an address to listen on, not a name to answer to.
 		if host != "" && host != "0.0.0.0" {
 			s.hosts[strings.ToLower(host)] = true
 		}
 	}
-	// Proves that "Request delete" was clicked on this portal's own page: a
-	// page on another site can send a form to 127.0.0.1, but cannot read
-	// this token.
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
 		return nil, fmt.Errorf("no random form token: %w", err)
@@ -178,11 +143,8 @@ func New(options Options) (*Server, error) {
 	return s, nil
 }
 
-// Handler serves the portal.
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// guard sets the security headers on every answer, and refuses a request
-// that was not sent to one of this machine's names.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := w.Header()
@@ -205,10 +167,6 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// NetBox and GitHub
-///////////////////////////////////////////////////////////////////////////////
-
 func (s *Server) netboxProblem(err error) *problem {
 	return &problem{status: http.StatusBadGateway, what: "NetBox", message: s.settings.redact(err.Error())}
 }
@@ -217,7 +175,6 @@ func (s *Server) githubProblem(err error) *problem {
 	return &problem{status: http.StatusBadGateway, what: "GitHub", message: s.settings.redact(err.Error())}
 }
 
-// readRows reads the VMs from NetBox, soonest expiry first.
 func (s *Server) readRows(ctx context.Context, today time.Time) ([]Row, *problem) {
 	if !s.settings.NetBoxReady() {
 		return nil, &problem{status: http.StatusServiceUnavailable, what: "NetBox", message: "NETBOX_URL and NETBOX_TOKEN must be set"}
@@ -247,14 +204,11 @@ func (s *Server) findRow(ctx context.Context, id int, today time.Time) (Row, *pr
 	return Row{}, &problem{status: http.StatusNotFound, message: fmt.Sprintf("No Terraform-managed VM with NetBox ID %d.", id)}
 }
 
-// deleteRequest is the open delete request of a VM, as the pages show it.
 type deleteRequest struct {
 	Number int
 	URL    string
 }
 
-// openDeleteRequests returns NetBox VM ID -> its open delete request issue.
-// The oldest one if there are several.
 func (s *Server) openDeleteRequests(ctx context.Context) (map[int]deleteRequest, *problem) {
 	issues, err := s.github.OpenIssues(ctx, deleteLabel, deleteMarker)
 	if err != nil {
@@ -285,7 +239,6 @@ func (s *Server) asDeleteRequest(issue github.Issue) deleteRequest {
 	return deleteRequest{Number: issue.Number, URL: address}
 }
 
-// deleteRequestsOrWarning: the pages still work when GitHub does not.
 func (s *Server) deleteRequestsOrWarning(ctx context.Context) (map[int]deleteRequest, string) {
 	if s.github == nil {
 		return nil, ""
@@ -330,8 +283,6 @@ func deleteRequestBody(row Row, today time.Time) string {
 	}, "\n")
 }
 
-// openDeleteRequest returns the delete request issue of the VM, and whether
-// it was opened now. It opens at most one per VM.
 func (s *Server) openDeleteRequest(ctx context.Context, row Row, today time.Time) (deleteRequest, bool, *problem) {
 	s.deleting.Lock()
 	defer s.deleting.Unlock()
@@ -356,11 +307,6 @@ func (s *Server) openDeleteRequest(ctx context.Context, row Row, today time.Time
 	return s.asDeleteRequest(issue), true, nil
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// The pages
-///////////////////////////////////////////////////////////////////////////////
-
-// rowView is a row with what its "Request delete" cell shows.
 type rowView struct {
 	Row
 	DeleteRequest *deleteRequest
@@ -433,7 +379,6 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// vmID is the NetBox ID in the address, or false if it is not a number.
 func vmID(r *http.Request) (int, bool) {
 	raw := r.PathValue("id")
 	if !vmIDRE.MatchString(raw) {
@@ -465,8 +410,6 @@ func (s *Server) vmPage(w http.ResponseWriter, r *http.Request) {
 		requests, warning = s.deleteRequestsOrWarning(r.Context())
 	}
 	shown := view(row, requests)
-	// The banner is only shown for the request that is really open: it
-	// cannot be faked with the address.
 	query := r.URL.Query()
 	requested, err := strconv.Atoi(query.Get("requested"))
 	opened := err == nil && requested > 0 && shown.DeleteRequest != nil && shown.DeleteRequest.Number == requested
@@ -557,17 +500,13 @@ func methodNotAllowed(w http.ResponseWriter, methods ...string) *problem {
 	return &problem{status: http.StatusMethodNotAllowed, message: "The method is not allowed for the requested URL."}
 }
 
-// fail answers with the error page.
 func (s *Server) fail(w http.ResponseWriter, p *problem) {
 	s.render(w, p.status, "error.html", map[string]any{"What": p.what, "Message": p.message})
 }
 
-// render writes a page. The page is made in full first, so a page that
-// cannot be made is never sent half.
 func (s *Server) render(w http.ResponseWriter, status int, page string, data any) {
 	var out bytes.Buffer
 	if err := s.pages[page].Execute(&out, data); err != nil {
-		// The reason is not shown or logged: it could hold a value from NetBox.
 		http.Error(w, "The page could not be made.", http.StatusInternalServerError)
 		return
 	}

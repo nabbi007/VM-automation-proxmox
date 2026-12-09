@@ -19,7 +19,6 @@ import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-# slack_alert.py has no command line: the other scripts import it.
 LIBRARIES = {"slack_alert.py"}
 PROGRAMS = sorted(p for p in SCRIPTS.glob("*.py") if p.name not in LIBRARIES)
 
@@ -27,7 +26,6 @@ PROGRAMS = sorted(p for p in SCRIPTS.glob("*.py") if p.name not in LIBRARIES)
 class ScriptsRun(unittest.TestCase):
     def test_every_script_prints_its_help(self):
         self.assertGreaterEqual(len(PROGRAMS), 10)
-        # No tokens and no PYTHONPATH: a script must find its own imports.
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT")}
         for path in PROGRAMS:
             with self.subTest(script=path.name):

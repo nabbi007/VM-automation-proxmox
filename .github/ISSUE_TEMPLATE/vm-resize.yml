@@ -12,7 +12,6 @@ body:
 
         Limits: 1 to 16 CPU cores, 1 to 64 GiB RAM, 8 to 500 GiB disk. **The disk can only grow, never shrink.**
 
-  # The headings below must match RESIZE_FIELDS in scripts/vm_resize.py. A test checks it.
   - type: input
     id: name
     attributes:

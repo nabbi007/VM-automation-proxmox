@@ -1,41 +1,22 @@
-# Settings for the Python code quality checks that "make check" runs on
-# everything in scripts/, the tests included:
-#
-#   ruff check scripts           lint
-#   ruff format --check scripts  formatting
-#   mypy                         types (the files are set below)
-#
-# and for the test coverage that "make coverage" measures:
-#
-#   coverage run / report / html
-#
-# The versions are pinned in scripts/requirements-dev.txt.
-# There is no Python package here: the scripts are run as files
-# ("python3 scripts/vm_request.py"), so this file only holds tool settings.
-# The VM portal is Go (cmd/portal, go.mod) and is not checked by these tools.
-
 [tool.ruff]
-# CI runs Python 3.12; the README asks for 3.10 or newer.
 target-version = "py310"
 line-length = 120
 src = ["scripts", "scripts/tests"]
 
 [tool.ruff.lint]
 select = [
-    "E",   # pycodestyle errors
-    "W",   # pycodestyle warnings
-    "F",   # pyflakes
-    "I",   # import order
-    "B",   # bugbear: likely bugs
-    "UP",  # pyupgrade: syntax for Python 3.10 and newer
-    "RUF100",  # a "# noqa" comment that no longer hides anything
+    "E",
+    "W",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "RUF100",
 ]
 
 [tool.mypy]
 python_version = "3.10"
 files = ["scripts"]
-# The tests import the scripts and scripts/tests/fakes.py by module name,
-# after adding their directories to sys.path.
 mypy_path = ["scripts", "scripts/tests"]
 explicit_package_bases = true
 warn_unused_configs = true
@@ -45,28 +26,18 @@ check_untyped_defs = true
 strict_equality = true
 
 [tool.coverage.run]
-# Only the scripts are measured, not their tests: 100 % of a test file says
-# nothing about the code it tests.
 source = ["scripts"]
 omit = ["scripts/tests/*"]
-# Branches too: an "if" whose other side is never run counts as not covered.
 branch = true
-# Some tests start a script as a new process (the workflow steps run with
-# bash, "--help" in the runbook test). Those lines are measured too.
 patch = ["subprocess"]
 parallel = true
-# .make/ is git-ignored.
 data_file = ".make/.coverage"
 
 [tool.coverage.report]
-# "make coverage" fails below this. It is the measured total (99.86 % of the
-# lines and branches), rounded down. Never lower it to make a change pass: add
-# the missing tests instead.
 fail_under = 99
 precision = 2
 show_missing = true
 skip_empty = true
 
 [tool.coverage.html]
-# Open htmlcov/index.html. Git-ignored; CI uploads it as the artifact "coverage-html".
 directory = "htmlcov"

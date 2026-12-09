@@ -1,15 +1,11 @@
-# Python bytecode
 __pycache__/
 *.pyc
 
-# Files written by "make check"
 .make/
 .ruff_cache/
 .mypy_cache/
 
-# HTML report written by "make coverage"
 htmlcov/
 
-# The VM portal, built with "go build ./cmd/portal" in the repository root
 /portal
 /portal.exe

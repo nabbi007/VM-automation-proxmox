@@ -1,10 +1,3 @@
-###############################################################################
-# Credentials and endpoints
-#
-# None of these have defaults. Set them in terraform.tfvars (local testing) or
-# as TF_VAR_* environment variables (GitLab CI secrets). Never commit them.
-###############################################################################
-
 variable "proxmox_endpoint" {
   description = "Proxmox VE API URL, for example https://pve01.example.org:8006/"
   type        = string
@@ -58,10 +51,6 @@ variable "netbox_insecure" {
   type        = bool
   default     = false
 }
-
-###############################################################################
-# The request (comes from the developer's YAML file)
-###############################################################################
 
 variable "vm_name" {
   description = "VM hostname. Only dev-* and test-* names are allowed; production VMs stay manual."
@@ -157,10 +146,6 @@ variable "ttl_days" {
   }
 }
 
-###############################################################################
-# Network
-###############################################################################
-
 variable "netbox_prefix" {
   description = "The NetBox prefix to allocate the VM's IP from, for example 10.99.99.0/24. It must already exist in NetBox."
   type        = string
@@ -214,10 +199,6 @@ variable "dns_domain" {
   type        = string
   default     = null
 }
-
-###############################################################################
-# Proxmox placement
-###############################################################################
 
 variable "proxmox_node" {
   description = "Proxmox node that holds the template and will run the new VM."
@@ -287,10 +268,6 @@ variable "qemu_agent_enabled" {
   default     = false
 }
 
-###############################################################################
-# cloud-init user
-###############################################################################
-
 variable "ci_user" {
   description = "Login user created by cloud-init."
   type        = string
@@ -308,10 +285,6 @@ variable "ssh_public_keys" {
     error_message = "ssh_public_keys must contain at least one OpenSSH public key (ssh-ed25519, ssh-rsa or ecdsa-...)."
   }
 }
-
-###############################################################################
-# NetBox records
-###############################################################################
 
 variable "netbox_cluster_name" {
   description = "Name of the NetBox cluster that represents the Proxmox cluster. NetBox needs a VM to belong to a cluster or site."

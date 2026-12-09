@@ -1,16 +1,5 @@
 name: vm-resize
 
-# Runs only when a label is added to an issue, and the job below only goes on
-# when that label is "resize-approved" on a "vm-resize" issue (the form
-# .github/ISSUE_TEMPLATE/vm-resize.yml). Opening, editing or commenting on the
-# issue never runs it.
-#
-# scripts/vm_resize.py checks the senior (VM_APPROVERS, not the person who
-# opened the issue), the VM in NetBox (read-only) and the new sizes, and
-# writes the VM's new terraform.tfvars. If it refuses, it comments why and
-# removes the label. Otherwise the tfvars is planned with the mock providers
-# and the plan is posted on the issue by scripts/pr_plan_comment.py.
-# Nothing is changed in NetBox or Proxmox: NOC applies the tfvars by hand.
 on:
   issues:
     types: [labeled]
@@ -29,7 +18,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      issues: write # comment on the issue and remove the label if needed
+      issues: write
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
@@ -42,8 +31,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The issue body is read from the event file by the script, never pasted
-      # into a shell command. The NetBox token is the read-only one.
       - name: Check the resize request
         id: request
         env:
@@ -68,9 +55,6 @@ jobs:
           restore-keys: |
             terraform-plugins-${{ runner.os }}-
 
-      # Same check as for a new request: plan the tfvars against every
-      # Terraform validation, with mock providers. No credentials are used.
-      # The output goes to a file; the next steps post it.
       - name: Plan with Terraform (mock providers)
         id: plan
         working-directory: terraform
@@ -92,8 +76,6 @@ jobs:
           path: out/terraform.tfvars
           if-no-files-found: error
 
-      # One plan comment per issue, updated if the label is added again.
-      # PR_NUMBER is the issue number: the comments API is the same.
       - name: Post the plan comment
         if: always() && steps.request.outcome == 'success'
         env:

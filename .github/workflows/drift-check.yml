@@ -1,9 +1,5 @@
 name: drift-check
 
-# Every Monday at 07:00 UTC, compare NetBox and Proxmox for the VMs that
-# Terraform manages, and keep one GitHub issue (label "vm-drift") that lists
-# the drift: opened when drift is found, updated every week, closed when there
-# is none. Read-only: nothing is changed in NetBox or Proxmox.
 on:
   schedule:
     - cron: "0 7 * * 1"
@@ -12,7 +8,6 @@ on:
 permissions:
   contents: read
 
-# Two runs at once could both see "no issue open" and open two issues.
 concurrency:
   group: drift-check
   cancel-in-progress: false
@@ -23,11 +18,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write # open, update and close the drift issue
+      issues: write
 
     steps:
-      # Skip, without failing, until all four secrets exist. Only checks
-      # whether each one is set; the values are not printed.
       - name: Check NetBox and Proxmox secrets
         id: config
         env:
@@ -57,10 +50,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Read-only. Exit code 2 means "drift found", which is a normal result
-      # here: the issue step reports it. Any other non-zero code is an error,
-      # and the job stops before the issue is touched, so a failed check never
-      # closes the issue.
       - name: Compare NetBox and Proxmox
         if: steps.config.outputs.skip == 'false'
         env:
@@ -91,16 +80,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cat out/drift.txt
 
-      # Only the GitHub token and the optional Slack webhook here; the NetBox and
-      # Proxmox tokens are not passed on. A Slack message is sent only when the
-      # list of problems changed since the last alert.
       - name: Open, update or close the drift issue
         if: steps.config.outputs.skip == 'false'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # Optional. Unset: no Slack message, and nothing about Slack in the log.
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-        # pipefail: without it, tee would hide a failure of the script.
         run: |
           set -o pipefail
           python scripts/drift_check.py issue out/drift.json | tee -a "$GITHUB_STEP_SUMMARY"

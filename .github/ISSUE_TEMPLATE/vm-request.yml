@@ -48,8 +48,6 @@ body:
     validations:
       required: true
 
-  # Keep these options in sync with "vlans" in scripts/vm_request_config.json.
-  # The text must start with the VLAN ID. A test checks both.
   - type: dropdown
     id: vlan
     attributes:

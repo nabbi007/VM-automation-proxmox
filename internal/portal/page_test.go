@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// page is the parts of a portal page the tests look at: table rows, the
-// details list, forms and links.
 type page struct {
 	rows     []*pageRow
 	details  map[string]string
@@ -16,7 +14,7 @@ type page struct {
 	selected []string
 	checked  []string
 	ids      map[string]string
-	headers  []string // the <th> cells
+	headers  []string
 
 	th      *strings.Builder
 	row     *pageRow
@@ -43,13 +41,10 @@ type pageForm struct {
 	inputs map[string]string
 }
 
-// clean makes one space of every run of white space, and none at the ends.
 func clean(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// parsePage reads the HTML of a portal page. It knows the HTML that
-// html/template writes from the portal's own templates, not all of HTML.
 func parsePage(text string) *page {
 	p := &page{details: map[string]string{}, ids: map[string]string{}}
 	for text != "" {
@@ -79,7 +74,7 @@ func parsePage(text string) *page {
 		tag := text[1:end]
 		text = text[end+1:]
 		switch {
-		case strings.HasPrefix(tag, "!"): // <!doctype html>
+		case strings.HasPrefix(tag, "!"):
 		case strings.HasPrefix(tag, "/"):
 			p.endTag(strings.ToLower(strings.TrimSpace(tag[1:])))
 		default:
@@ -90,8 +85,6 @@ func parsePage(text string) *page {
 	return p
 }
 
-// tagEnd is where the ">" of the tag at the start of text is. A ">" inside
-// a quoted attribute value does not count.
 func tagEnd(text string) int {
 	quote := byte(0)
 	for i := 1; i < len(text); i++ {
@@ -109,8 +102,6 @@ func tagEnd(text string) int {
 	return -1
 }
 
-// parseTag reads `name attr="value" attr` into the name and the attributes.
-// An attribute without a value is there with the value "".
 func parseTag(tag string) (string, map[string]string) {
 	attrs := map[string]string{}
 	tag = strings.TrimSuffix(strings.TrimSpace(tag), "/")
@@ -224,7 +215,6 @@ func (p *page) data(text string) {
 	}
 }
 
-// vms returns the NetBox IDs of the rows, in the order of the table.
 func (p *page) vms() []int {
 	ids := []int{}
 	for _, row := range p.rows {
@@ -233,7 +223,6 @@ func (p *page) vms() []int {
 	return ids
 }
 
-// find returns the row of a VM, or nil.
 func (p *page) find(vm int) *pageRow {
 	for _, row := range p.rows {
 		if row.vm == vm {
@@ -245,7 +234,6 @@ func (p *page) find(vm int) *pageRow {
 
 var columns = []string{"VM", "Owner", "IP", "CPU", "RAM", "Disk", "VLAN", "Created", "Expires", "Days left", "Request", "Action"}
 
-// byColumn returns the cells of a row by the name of their column.
 func (r *pageRow) byColumn() map[string]string {
 	cells := map[string]string{}
 	if len(r.cells) != len(columns) {

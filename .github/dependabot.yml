@@ -1,17 +1,3 @@
-# Weekly update pull requests for the three kinds of pinned dependencies here.
-#
-# - github-actions: the actions in .github/workflows are pinned to a commit
-#   SHA with the version in a comment. Dependabot updates both together.
-# - pip: the Python packages in scripts/requirements.txt, and the pinned code
-#   quality tools in scripts/requirements-dev.txt (ruff, mypy, the PyYAML
-#   type stubs and coverage). Dependabot reads every requirements*.txt file
-#   in /scripts.
-# - gomod: go.mod at the repository root, for the VM portal (cmd/portal). It
-#   uses only the Go standard library today, so there is nothing to update
-#   yet; a Go module that is added later is covered from its first day.
-#
-# Dependabot pull requests get a read-only token and no secrets, so the
-# terraform-plan workflow runs its mock plan for them.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -24,8 +10,6 @@ updates:
     schedule:
       interval: weekly
     groups:
-      # scripts/requirements-dev.txt: one pull request for these tools, so
-      # a new mypy and new type stubs are tested together.
       dev-tools:
         patterns:
           - ruff
@@ -33,7 +17,6 @@ updates:
           - types-*
           - coverage
 
-  # go.mod: the Go modules of the VM portal.
   - package-ecosystem: gomod
     directory: /
     schedule:

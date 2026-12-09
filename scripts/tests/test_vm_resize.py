@@ -62,11 +62,6 @@ def tfvars_dict(text):
     }
 
 
-###############################################################################
-# Parts
-###############################################################################
-
-
 class Parts(unittest.TestCase):
     def test_limits_are_the_same_as_for_a_request(self):
         for field, (low, high) in vm_request.LIMITS.items():
@@ -100,7 +95,7 @@ class Parts(unittest.TestCase):
         now = {"cpu": 2, "ram_mb": 4096, "disk_mb": 40960}
         script.check_change({"cpu": 2, "ram_gb": 4, "disk_gb": 41}, now)
         script.check_change({"cpu": 4, "ram_gb": 4, "disk_gb": 40}, now)
-        script.check_change({"cpu": 1, "ram_gb": 2, "disk_gb": 40}, now)  # CPU and RAM may go down
+        script.check_change({"cpu": 1, "ram_gb": 2, "disk_gb": 40}, now)
         with self.assertRaisesRegex(script.Refused, "the disk cannot shrink: 39 GiB is smaller than the 40 GiB"):
             script.check_change({"cpu": 4, "ram_gb": 8, "disk_gb": 39}, now)
         with self.assertRaisesRegex(script.Refused, "nothing to change"):
@@ -148,11 +143,6 @@ class Parts(unittest.TestCase):
         fields = {f["attributes"]["label"]: f["id"] for f in form["body"] if f["type"] != "markdown"}
         self.assertEqual(fields, script.RESIZE_FIELDS)
         self.assertTrue(all(f["validations"]["required"] for f in form["body"] if f["type"] != "markdown"))
-
-
-###############################################################################
-# The run against fake NetBox and fake GitHub
-###############################################################################
 
 
 class ResizeCase(ServerCase):
@@ -208,8 +198,6 @@ class ResizeCase(ServerCase):
 
 
 class Resize(ResizeCase):
-    # --- accepted -------------------------------------------------------------
-
     def test_writes_the_new_tfvars_from_netbox_and_the_issue(self):
         code, out, err = self.run_resize()
         self.assertEqual(code, script.EXIT_OK, err)
@@ -222,7 +210,6 @@ class Resize(ResizeCase):
             {k: values[k] for k in ("vm_name", "cpu_cores", "memory_mb", "disk_gb")},
             {"vm_name": "dev-kafka-test", "cpu_cores": 4, "memory_mb": 8192, "disk_gb": 80},
         )
-        # From NetBox, not from the resize issue: the ticket stays the original request's.
         self.assertEqual(
             {
                 k: values[k]
@@ -240,7 +227,6 @@ class Resize(ResizeCase):
         )
         for key, value in CONFIG["placement"].items():
             self.assertEqual(values[key], value)
-        # The script itself posts nothing on success: the plan comment comes next.
         self.assertEqual(FakeGitHub.writes(), [])
         self.assertIn("resize-approved", FakeGitHub.labels(57))
         self.assertTrue(FakeNetBox.requests)
@@ -280,7 +266,7 @@ class Resize(ResizeCase):
         self.assertIn("| CPU cores | 2 | 4 ✏️ |", about)
         self.assertIn("| RAM (GiB) | 4 | 8 ✏️ |", about)
         self.assertIn("| Disk (GiB) | 40 | 80 ✏️ |", about)
-        self.assertIn("Reason: `needs @senior-b 'more' <b>RAM</b>`", about)  # one code span: no ping, no HTML
+        self.assertIn("Reason: `needs @senior-b 'more' <b>RAM</b>`", about)
         self.assertIn("artifact `vm-resize-57`", about)
         self.assertIn("State key: `vm-requests/dev-kafka-test/terraform.tfstate`", about)
 
@@ -292,7 +278,6 @@ class Resize(ResizeCase):
         self.assertIn("| Disk (GiB) | 40 | 60 ✏️ |", about)
 
     def test_keeps_an_extended_expiry_date(self):
-        # Extended with /extend to 97 days after created_at: more than Terraform's 90.
         FakeNetBox.by_id(7)["custom_fields"]["expires_at"] = "2027-02-25"
         self.assertEqual(self.run_resize()[0], script.EXIT_OK)
         values = tfvars_dict((self.tmp / "terraform.tfvars").read_text())
@@ -301,8 +286,6 @@ class Resize(ResizeCase):
             dt.date.fromisoformat(values["created_at"]) + dt.timedelta(days=values["ttl_days"]), dt.date(2027, 2, 25)
         )
         self.assertIn("Note: `created_at` changes", (self.tmp / "about.md").read_text())
-
-    # --- refused --------------------------------------------------------------
 
     def test_refused_disk_shrink(self):
         FakeGitHub.issues[57]["body"] = issue_body(disk="30")
@@ -388,8 +371,6 @@ class Resize(ResizeCase):
     def test_refused_on_an_issue_that_is_not_a_resize(self):
         self.assertRefused("this is not a `vm-resize` issue", event=self.event(labels=("vm-request",)))
 
-    # --- errors -----------------------------------------------------------------
-
     def test_refused_primary_ip_that_is_not_an_address(self):
         FakeNetBox.by_id(7)["primary_ip4"]["address"] = "dhcp"
         comment = self.assertRefused("the VM has no primary IPv4 address in NetBox, so its VLAN is not known")
@@ -461,10 +442,6 @@ class Resize(ResizeCase):
         self.assertEqual(FakeGitHub.requests, [])
         self.assertEqual(FakeNetBox.requests, [])
 
-
-###############################################################################
-# End to end: vm_resize.py -> (plan) -> pr_plan_comment.py on the issue
-###############################################################################
 
 MOCK_PLAN = """tests/request/generated_tfvars.tftest.hcl... in progress
   run "generated_tfvars_plan"... pass
@@ -572,15 +549,9 @@ class TerraformAcceptsTheTfvars(ResizeCase):
         self.assertIn("1 passed, 0 failed", result.stdout)
 
 
-###############################################################################
-# The workflow file
-###############################################################################
-
-
 @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
-    # Set in setUpClass.
-    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
+    wf: dict[str | bool, Any]
     job: dict[str, Any]
     steps: dict[str, dict[str, Any]]
 

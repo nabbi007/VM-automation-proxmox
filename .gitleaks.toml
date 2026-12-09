@@ -1,40 +1,14 @@
-# Secret scanning with gitleaks (https://github.com/gitleaks/gitleaks).
-#
-#   make secrets          scans the working tree and the full git history
-#
-# The same scan runs in CI (the "gitleaks" job of
-# .github/workflows/terraform.yml) and before every commit, if you installed
-# the hook of .pre-commit-config.yaml. What to do with a finding:
-# docs/RUNBOOK.md, section 15.
-#
-# The gitleaks version is pinned in .github/workflows/terraform.yml and in
-# .pre-commit-config.yaml. The allowlists below need gitleaks 8.25 or newer.
-
 title = "VM automation: gitleaks rules"
 
-# All of gitleaks' own rules (GitHub tokens, AWS keys, private keys, ...),
-# plus the rules below for the systems this repository talks to.
 [extend]
 useDefault = true
 
-###############################################################################
-# Rules
-###############################################################################
-
-# What Terraform, drift_check.py and check_setup.py use: PROXMOX_API_TOKEN,
-# TF_VAR_proxmox_api_token. The UUID after "=" is the secret.
 [[rules]]
 id = "proxmox-api-token"
 description = "Proxmox VE API token: user@realm!tokenid=UUID"
 regex = '''[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'''
 keywords = ["!"]
 
-# A NetBox v1 token is 40 hex characters and nothing else. So is a git commit
-# SHA, and the workflows pin every action to one. The rule therefore only
-# reports 40 hex characters that come after the word "netbox" or "token" on
-# the same line: NETBOX_TOKEN=..., netbox_api_token = "...",
-# "Authorization: Token ...". A token on a line of its own is not found by
-# this rule.
 [[rules]]
 id = "netbox-v1-token"
 description = "NetBox v1 API token: 40 hex characters after 'netbox' or 'token' on the same line"
@@ -42,47 +16,17 @@ regex = '''(?i)(?:netbox|token)[^\n]{0,100}?\b([0-9a-f]{40})\b'''
 secretGroup = 1
 keywords = ["netbox", "token"]
 
-# NetBox 4.5 and newer: nbt_<key>.<secret>. Found anywhere.
 [[rules]]
 id = "netbox-v2-token"
 description = "NetBox v2 API token: nbt_..."
 regex = '''\bnbt_[A-Za-z0-9._-]{8,}'''
 keywords = ["nbt_"]
 
-# SLACK_WEBHOOK_URL. The secret part of the URL is its path, so the path
-# alone is reported too. (gitleaks' own rule "slack-webhook-url" finds the
-# full URL as well.)
 [[rules]]
 id = "slack-incoming-webhook"
 description = "Slack incoming webhook URL, or its secret path /services/T.../B.../..."
 regex = '''(?:https?://)?(?:hooks\.slack\.com)?/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{20,}'''
 keywords = ["/services/t"]
-
-###############################################################################
-# Allowlists: the made-up values of the example files and the tests
-###############################################################################
-#
-# One allowlist per file. Each one names exactly one file and the exact
-# values in it that are not secrets:
-#
-# - "targetRules" are the rules that find those values. It must be there:
-#   an allowlist without it is a global one, and gitleaks then skips the
-#   whole file, whatever the values are. "generic-api-key" is gitleaks' own
-#   rule for anything that looks like a key; it reports the 40 hex
-#   characters when the NetBox rule does not.
-# - condition = "AND": a finding is only left out if it is in that file AND
-#   is one of those values. The same value in another file is reported, and
-#   so is any other value in that file.
-# - "paths" is the full path, from "^" to "$". Never a folder, never a
-#   wildcard.
-# - "regexes" are the full values, from "^" to "$", compared with the secret
-#   that the rule found.
-#
-# scripts/tests/test_secret_scan.py checks these three rules, and that every
-# file named here exists. To add a value: add it here, in the same way, and
-# say in the pull request why it is not a secret.
-
-# --- The .example files ------------------------------------------------------
 
 [[allowlists]]
 description = "terraform.tfvars.example: placeholders that show the format of the two tokens"
@@ -93,8 +37,6 @@ regexes = [
   '''^terraform@pve!ci=00000000-0000-0000-0000-000000000000$''',
   '''^0123456789abcdef0123456789abcdef01234567$''',
 ]
-
-# --- The fakes of the tests ---------------------------------------------------
 
 [[allowlists]]
 description = "fakes.py: the tokens of the fake NetBox, Proxmox and Slack servers of the script tests"
@@ -113,8 +55,6 @@ targetRules = ["netbox-v1-token", "generic-api-key"]
 condition = "AND"
 paths = ['''^internal/testfakes/testfakes\.go$''']
 regexes = ['''^0123456789abcdef0123456789abcdef01234567$''']
-
-# --- Made-up values in single test files -------------------------------------
 
 [[allowlists]]
 description = "test_netbox_expired_vms.py: the token of its fake NetBox"
@@ -166,8 +106,6 @@ regexes = [
   '''^AKIAABCDEFGHIJKLMNOP$''',
 ]
 
-# The Terraform tests run with mock providers. The token only has to pass the
-# format check of the variable.
 [[allowlists]]
 description = "vm.tftest.hcl: the Proxmox token of the mock provider"
 targetRules = ["proxmox-api-token"]

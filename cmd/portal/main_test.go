@@ -1,10 +1,5 @@
 package main
 
-// Tests for the command line of the VM portal. The portal is never really
-// started here, except in TestStartsAsAProgram, which runs this test binary
-// as the portal with --help and without settings. No real NetBox, GitHub or
-// credentials are used.
-
 import (
 	"bytes"
 	"errors"
@@ -24,11 +19,8 @@ import (
 
 const runAsPortal = "VM_PORTAL_TEST_RUN_MAIN"
 
-// repoRoot is the repository root: "make portal" starts the portal there,
-// and the default --config is a path from there.
 var repoRoot string
 
-// TestMain lets the test binary be started as the portal itself.
 func TestMain(m *testing.M) {
 	if os.Getenv(runAsPortal) == "1" {
 		main()
@@ -56,8 +48,6 @@ type result struct {
 	err     string
 }
 
-// runMain runs the portal from the repository root, as "make portal" does,
-// with a fake environment. Pairs of name and value change the environment.
 func runMain(t *testing.T, args []string, env ...string) result {
 	t.Helper()
 	t.Chdir(repoRoot)
@@ -102,7 +92,6 @@ func TestListensOnThisMachineOnlyByDefault(t *testing.T) {
 	if got.err != "" {
 		t.Fatalf("stderr: %s", got.err)
 	}
-	// What was started is the portal, and it answers to this machine's name only.
 	request := httptest.NewRequest(http.MethodGet, "/static/portal.css", nil)
 	request.Host = "127.0.0.1:8080"
 	response := httptest.NewRecorder()
@@ -124,7 +113,6 @@ func TestOtherAddressAndPortWarnAboutTheMissingLogin(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	contains(t, got.err, "The portal has no login")
-	// A name of this machine is no reason to warn.
 	if got := runMain(t, []string{"--host=localhost"}); got.err != "" || got.started[0].address != "localhost:8080" {
 		t.Fatalf("got %+v", got)
 	}
@@ -140,8 +128,6 @@ func TestIPv6AddressIsRefusedWithAReason(t *testing.T) {
 	}
 }
 
-// The Python portal checked that FLASK_DEBUG could not turn Flask's debugger
-// on. Here: nothing in the environment makes the portal serve debug pages.
 func TestDebugSettingsInTheEnvironmentDoNotAddDebugPages(t *testing.T) {
 	got := runMain(t, nil, "FLASK_DEBUG", "1", "DEBUG", "1", "GODEBUG", "http2debug=2")
 	if len(got.started) != 1 {
@@ -220,7 +206,6 @@ func TestWrongOptions(t *testing.T) {
 
 func TestHelp(t *testing.T) {
 	for _, flag := range []string{"--help", "-h", "-help"} {
-		// No settings are needed for the help.
 		got := runMain(t, []string{flag}, "NETBOX_URL", "", "NETBOX_TOKEN", "")
 		if got.code != exitOK || len(got.started) != 0 || got.err != "" {
 			t.Fatalf("got %+v", got)
@@ -231,10 +216,8 @@ func TestHelp(t *testing.T) {
 }
 
 func TestStartsAsAProgram(t *testing.T) {
-	// The way people start it: as a program of its own. No tokens are needed for --help.
 	portal := func(args ...string) (int, string, string) {
 		command := exec.Command(os.Args[0], args...)
-		// GOCOVERDIR: under "go test -cover" the program writes its coverage there, not a warning.
 		command.Env = []string{runAsPortal + "=1", "PATH=" + os.Getenv("PATH"), "GOCOVERDIR=" + t.TempDir()}
 		var out, err bytes.Buffer
 		command.Stdout, command.Stderr = &out, &err
@@ -258,8 +241,6 @@ func TestStartsAsAProgram(t *testing.T) {
 	}
 }
 
-// The real server, on a real port of this machine, with a fake NetBox:
-// start it, read the table, and stop it with Ctrl+C.
 func TestServesUntilCtrlC(t *testing.T) {
 	t.Chdir(repoRoot)
 	nb := testfakes.NewNetBox(t)
@@ -294,7 +275,6 @@ func TestServesUntilCtrlC(t *testing.T) {
 		t.Fatalf("status %d", response.StatusCode)
 	}
 	contains(t, string(body), `<a href="/vm/7">dev-kafka-test</a>`)
-	// The port is taken now: a second portal says so and stops.
 	if failed := serve("127.0.0.1:"+port, http.NotFoundHandler()); failed == nil {
 		t.Fatal("a second portal started on the same port")
 	}

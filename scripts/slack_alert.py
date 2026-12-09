@@ -110,12 +110,10 @@ def post(url: str, text: str, timeout: float = 15.0) -> None:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp.read(1000)
     except urllib.error.HTTPError as e:
-        # Slack answers with a short code such as "no_service" or "invalid_token".
         code = e.read(200).decode(errors="replace").strip()
         code = code if re.fullmatch(r"[a-z_]{1,50}", code) else ""
         raise SlackError(f"the Slack webhook answered HTTP {e.code}{' ' + code if code else ''}") from None
     except urllib.error.URLError as e:
-        # The reason can name the host; only its type is shown.
         raise SlackError(f"the Slack webhook could not be reached ({type(e.reason).__name__})") from None
     except (OSError, ValueError) as e:
         raise SlackError(f"the Slack webhook could not be reached ({type(e).__name__})") from None

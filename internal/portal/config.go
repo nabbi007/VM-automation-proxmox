@@ -9,17 +9,13 @@ import (
 	"strconv"
 )
 
-// DefaultConfig is the site settings file that scripts/vm_request.py reads
-// too. The portal takes the VLANs and their NetBox prefixes from it.
 const DefaultConfig = "scripts/vm_request_config.json"
 
-// VLAN is one VLAN a VM can be in, with the NetBox prefix of its addresses.
 type VLAN struct {
 	ID     int
 	Prefix netip.Prefix
 }
 
-// LoadVLANs reads the VLANs from the site settings file, lowest ID first.
 func LoadVLANs(path string) ([]VLAN, error) {
 	fail := func(why any) ([]VLAN, error) {
 		return nil, fmt.Errorf("config %s: %v", path, why)
@@ -59,7 +55,6 @@ func LoadVLANs(path string) ([]VLAN, error) {
 	return vlans, nil
 }
 
-// vlanOf is the VLAN whose prefix holds the address ("10.99.99.42/24"), or nil.
 func vlanOf(address string, vlans []VLAN) *int {
 	var ip netip.Addr
 	if prefix, err := netip.ParsePrefix(address); err == nil {

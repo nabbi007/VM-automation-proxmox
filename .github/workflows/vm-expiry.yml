@@ -1,10 +1,5 @@
 name: vm-expiry
 
-# Every day at 06:00 UTC, list the VMs in NetBox whose expires_at date has
-# passed, and keep one GitHub issue (label "vm-expiry") that lists them.
-# Then warn the owner of every VM that expires within 7 days, with one comment
-# on the VM's request issue (never twice for the same VM and date).
-# Read-only for NetBox: nothing is changed in NetBox or Proxmox.
 on:
   schedule:
     - cron: "0 6 * * *"
@@ -13,7 +8,6 @@ on:
 permissions:
   contents: read
 
-# Two runs at once could both see "no issue open" and open two issues.
 concurrency:
   group: vm-expiry
   cancel-in-progress: false
@@ -24,11 +18,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write # the report issue, and the warnings on request issues
+      issues: write
 
     steps:
-      # Skip, without failing, until the secrets exist
-      # (Settings > Secrets and variables > Actions > Secrets).
       - name: Check NetBox secrets
         id: config
         env:
@@ -55,9 +47,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      # No --execute: dry-run, read-only. Exit code 2 means "expired VMs
-      # found", which is a normal result here. Any other non-zero code is an
-      # error, and the job stops before the issue is touched.
       - name: List expired VMs (dry-run)
         if: steps.config.outputs.skip == 'false'
         env:
@@ -76,22 +65,15 @@ jobs:
           count=$(python -c 'import json; print(len(json.load(open("out/expired.json"))["expired"]))')
           echo "$count expired VM(s)." >> "$GITHUB_STEP_SUMMARY"
 
-      # Only the GitHub token and the optional Slack webhook here; the NetBox
-      # token is not passed on. A Slack message is sent only when the list of
-      # expired VMs changed since the last alert.
       - name: Open, update or close the report issue
         if: steps.config.outputs.skip == 'false'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # Optional. Unset: no Slack message, and nothing about Slack in the log.
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-        # pipefail: without it, tee would hide a failure of the script.
         run: |
           set -o pipefail
           python scripts/vm_expiry_issue.py out/expired.json | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Read-only, like the step above. Writes the list to a file, so the
-      # next step needs only the GitHub token.
       - name: Find VMs that expire within 7 days
         if: steps.config.outputs.skip == 'false'
         env:
@@ -102,8 +84,6 @@ jobs:
           count=$(python -c 'import json; print(len(json.load(open("out/expiring.json"))["expiring"]))')
           echo "$count VM(s) expire within 7 days." >> "$GITHUB_STEP_SUMMARY"
 
-      # One comment per VM and expiry date on the VM's request issue. A rerun
-      # posts nothing new.
       - name: Warn the owners on their request issues
         if: steps.config.outputs.skip == 'false'
         env:

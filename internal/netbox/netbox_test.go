@@ -60,14 +60,12 @@ func TestManagedVMsAsksForTerraformVMsOnly(t *testing.T) {
 	if request.Auth != "Token "+testfakes.NBToken {
 		t.Fatalf("got %q", request.Auth)
 	}
-	// Numbers stay as NetBox wrote them.
 	if vms[0]["memory"].(fmt.Stringer).String() != "4096" || vms[0].CustomFields()["purpose"] != "Kafka upgrade test" {
 		t.Fatalf("got %v", vms[0])
 	}
 }
 
 func TestManagedVMsNeverReturnsAVMThatIsNotManagedByTerraform(t *testing.T) {
-	// A NetBox that ignores the filter (a custom field that was renamed, a proxy that drops the query).
 	nb := fake(t, 4)
 	nb.NoFilter = true
 	testfakes.CF(nb.ByID(2))["managed_by"] = nil
@@ -103,7 +101,6 @@ func TestManagedVMsReadsEveryPage(t *testing.T) {
 }
 
 func TestTheTokenIsOnlySentToTheNetBoxThatWasSet(t *testing.T) {
-	// A "next" that points to another host: a NetBox behind a proxy, or one that was taken over.
 	var elsewhere []string
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		elsewhere = append(elsewhere, r.Header.Get("Authorization"))
@@ -210,7 +207,6 @@ func TestAnswersThatAreNotNetBox(t *testing.T) {
 			t.Fatalf("%s: got %#v", body, failed)
 		}
 	}
-	// An address that is not one.
 	for _, address := range []string{"netbox.example.test", "http://bad host"} {
 		_, err := netbox.New(address, testfakes.NBToken, 0).ManagedVMs(context.Background())
 		failure(t, err)

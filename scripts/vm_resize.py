@@ -51,7 +51,6 @@ from vm_extend import Refused, check_approver
 REQUEST_LABEL = "vm-resize"
 APPROVED_LABEL = "resize-approved"
 
-# Issue form heading -> field. A test checks these against .github/ISSUE_TEMPLATE/vm-resize.yml.
 RESIZE_FIELDS = {
     "VM name": "name",
     "New CPU cores": "cpu",
@@ -64,11 +63,6 @@ SIZE_FIELDS = {"cpu": "CPU cores", "ram_gb": "RAM (GiB)", "disk_gb": "Disk (GiB)
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_REFUSED = 2
-
-
-###############################################################################
-# NetBox
-###############################################################################
 
 
 class NetBox(nbx.NetBox):
@@ -121,11 +115,6 @@ def vlan_of(vm: dict, config: dict) -> int:
         if ip in ipaddress.ip_network(info["netbox_prefix"], strict=False):
             return vlan
     raise Refused(f"the VM's IP {ip} is in none of the VLANs in scripts/vm_request_config.json")
-
-
-###############################################################################
-# The checks
-###############################################################################
 
 
 def parse_request(body: str) -> dict:
@@ -207,9 +196,6 @@ def build_tfvars(vm: dict, sizes: dict, config: dict, today: dt.date) -> tuple[d
             + "\n".join(f"- {cell(e)}" for e in errors)
             + "\n\nNOC must fix NetBox"
         )
-    # Keep created_at, so NetBox keeps it too, if expires_at is still within
-    # Terraform's 90 days of it. After an extension it may not be: then the
-    # 90 days start today, like a new approval.
     notes = []
     created = nbx.parse_date(cf.get("created_at"))
     base = created if created is not None and 1 <= (expires - created).days <= req.MAX_TTL_DAYS else today
@@ -219,11 +205,6 @@ def build_tfvars(vm: dict, sizes: dict, config: dict, today: dt.date) -> tuple[d
             f"({expires}) is more than {req.MAX_TTL_DAYS} days after it. `expires_at` stays the same."
         )
     return req.tfvars_values(clean, config, base), notes
-
-
-###############################################################################
-# The comment text
-###############################################################################
 
 
 def render_about(
@@ -265,11 +246,6 @@ def render_refusal(reason: str) -> str:
         "Nothing was planned or changed. Fix the issue if needed, then a senior adds the "
         f"`{APPROVED_LABEL}` label again.\n"
     )
-
-
-###############################################################################
-# The run
-###############################################################################
 
 
 def resize(event: dict, nb: NetBox | None, approvers: str | None, config: dict, today: dt.date) -> tuple[dict, str]:
@@ -318,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         event = json.loads(args.event.read_text(encoding="utf-8"))
         number = int(event["issue"]["number"])
-        event["issue"]["user"]["login"], event["sender"]["login"]  # both must exist
+        event["issue"]["user"]["login"], event["sender"]["login"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"error: {args.event}: not a GitHub issues event: {e}", file=sys.stderr)
         return EXIT_ERROR

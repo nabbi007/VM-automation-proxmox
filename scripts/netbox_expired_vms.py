@@ -54,7 +54,6 @@ class NetBox:
         self.timeout = timeout
 
     def _request(self, method: str, url: str, body: dict | None = None) -> dict:
-        # NetBox 4.5+ v2 tokens ("nbt_...") use Bearer; older tokens use Token.
         scheme = "Bearer" if self.token.startswith("nbt_") else "Token"
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
@@ -106,7 +105,6 @@ def find_expired(vms: list[dict], today: dt.date) -> tuple[list[dict], list[dict
     expired, invalid = [], []
     for vm in vms:
         cf = vm.get("custom_fields") or {}
-        # Double check: never act on a VM the server filter should have excluded.
         if cf.get("managed_by") != "terraform":
             continue
         expires = parse_date(cf.get("expires_at"))

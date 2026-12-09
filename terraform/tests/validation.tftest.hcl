@@ -1,6 +1,3 @@
-# Bad requests must be stopped at plan time, before anything is built.
-# These are the "invalid YAML" and "production VM" edge cases from the proposal.
-
 mock_provider "proxmox" {}
 
 mock_provider "netbox" {

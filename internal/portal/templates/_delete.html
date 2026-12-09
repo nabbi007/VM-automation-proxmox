@@ -1,4 +1,3 @@
-{{/* The "Request delete" button of one expired VM, or its open request. Needs: a row with its DeleteRequest. */}}
 {{if .DeleteRequest}}
   <a href="{{.DeleteRequest.URL}}">Delete requested: #{{.DeleteRequest.Number}}</a>
 {{else if github_ready}}

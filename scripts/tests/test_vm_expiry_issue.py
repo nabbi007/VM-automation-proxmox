@@ -55,11 +55,6 @@ def row(name, expires_at, owner="dev@wacren.org", overdue=1, id_=1):
     }
 
 
-###############################################################################
-# Fake GitHub
-###############################################################################
-
-
 class FakeGitHub(BaseHTTPRequestHandler):
     """Enough of the GitHub REST API: labels, issues (list, create, edit), comments."""
 
@@ -67,7 +62,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
     labels: set = set()
     comments: list = []
     requests: list = []
-    fail_on: tuple | None = None  # (method, path fragment, status)
+    fail_on: tuple | None = None
     page_size = 100
 
     @classmethod
@@ -120,7 +115,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
                 "body": body,
             }
         )
-        data = body if isinstance(body, dict) else {}  # the JSON object sent by POST and PATCH
+        data = body if isinstance(body, dict) else {}
         if cls.fail_on and self.command == cls.fail_on[0] and cls.fail_on[1] in url.path:
             return self._send(cls.fail_on[2], {"message": "fake failure"})
 
@@ -177,7 +172,6 @@ class FakeGitHub(BaseHTTPRequestHandler):
 
 
 class ServerCase(unittest.TestCase):
-    # Set in setUpClass.
     servers: list[ThreadingHTTPServer]
     gh_url: str
     nb_url: str
@@ -214,7 +208,7 @@ class ServerCase(unittest.TestCase):
                 "GITHUB_RUN_ID": "777",
                 "NETBOX_URL": self.nb_url,
                 "NETBOX_TOKEN": NB_TOKEN,
-                "SLACK_WEBHOOK_URL": "",  # never the developer's real webhook
+                "SLACK_WEBHOOK_URL": "",
             },
         )
         env.start()
@@ -233,11 +227,6 @@ class ServerCase(unittest.TestCase):
 
     def open_reports(self):
         return [i for i in FakeGitHub.issues.values() if i["state"] == "open" and i["body"].startswith(script.MARKER)]
-
-
-###############################################################################
-# Issue text
-###############################################################################
 
 
 class IssueText(unittest.TestCase):
@@ -271,7 +260,6 @@ class IssueText(unittest.TestCase):
     def test_values_cannot_inject_markdown_or_mentions(self):
         body = script.render_body(report(row("dev-a", "2026-12-20", owner="@senior | x `y` <img src=z>\n**bold**")))
         line = next(x for x in body.splitlines() if x.startswith("| `dev-a`"))
-        # One code span: no backticks inside, the pipe is escaped, no line break.
         self.assertIn("`@senior \\| x 'y' <img src=z> **bold**`", line)
         self.assertEqual(line.count("`") % 2, 0)
         cells = [c for c in line.replace("\\|", "").split("|")[1:-1]]
@@ -285,11 +273,6 @@ class IssueText(unittest.TestCase):
 
     def test_close_comment(self):
         self.assertIn("as of **2026-12-21**", script.render_close_comment(report()))
-
-
-###############################################################################
-# Open, update, close
-###############################################################################
 
 
 class OpenUpdateClose(ServerCase):
@@ -360,9 +343,9 @@ class OpenUpdateClose(ServerCase):
         self.assertEqual(FakeGitHub.issues[9]["state_reason"], "not_planned")
 
     def test_other_issues_and_pull_requests_are_never_touched(self):
-        FakeGitHub.add_issue(1, "someone else's issue with the label")  # no marker
-        FakeGitHub.add_issue(2, script.MARKER + "\nPR body", pr=True)  # a pull request
-        FakeGitHub.add_issue(3, script.MARKER + "\nno label", labels=("bug",))  # label removed
+        FakeGitHub.add_issue(1, "someone else's issue with the label")
+        FakeGitHub.add_issue(2, script.MARKER + "\nPR body", pr=True)
+        FakeGitHub.add_issue(3, script.MARKER + "\nno label", labels=("bug",))
         self.sync(report(row("dev-a", "2026-12-20")))
         self.sync(report())
         for n in (1, 2, 3):
@@ -398,11 +381,9 @@ class OpenUpdateClose(ServerCase):
                 code, _, err = self.sync(report(row("dev-a", "2026-12-20")))
                 self.assertEqual(code, script.EXIT_ERROR)
                 self.assertIn("must look like owner/repo", err)
-        # Nothing was sent: a bad name never becomes part of a URL.
         self.assertEqual(FakeGitHub.requests, [])
 
     def test_label_check_that_fails_opens_no_issue(self):
-        # Only "404, no such label" means "create it". Any other answer stops the run.
         FakeGitHub.fail_on = ("GET", "/labels/", 500)
         code, out, err = self.sync(report(row("dev-a", "2026-12-20")))
         self.assertEqual((code, out), (script.EXIT_ERROR, ""))
@@ -423,10 +404,8 @@ class OpenUpdateClose(ServerCase):
 
     def test_issue_link_for_slack(self):
         gh = script.GitHub("https://api.github.example.test", "noc/vm-automation", GH_TOKEN)
-        # GitHub's own link is used when the API gives one.
         url = "https://github.example.test/noc/vm-automation/issues/5"
         self.assertEqual(script.issue_url(gh, {"number": 5, "html_url": url}), url)
-        # Otherwise it is built from the server and the repository.
         self.assertEqual(script.issue_url(gh, {"number": 6}), "https://github.example.test/noc/vm-automation/issues/6")
         with mock.patch.dict(os.environ, {"GITHUB_SERVER_URL": ""}):
             self.assertEqual(script.issue_url(gh, {"number": 6}), "https://github.com/noc/vm-automation/issues/6")
@@ -454,11 +433,6 @@ class OpenUpdateClose(ServerCase):
             code, _, err = self.sync(report())
         self.assertEqual(code, script.EXIT_ERROR)
         self.assertIn("GITHUB_TOKEN and GITHUB_REPOSITORY", err)
-
-
-###############################################################################
-# End to end: fake NetBox -> netbox_expired_vms.py --json -> fake GitHub
-###############################################################################
 
 
 class EndToEnd(ServerCase):
@@ -498,22 +472,15 @@ class EndToEnd(ServerCase):
         self.assertTrue(all(r["method"] == "GET" for r in FakeNetBox.requests))
 
 
-###############################################################################
-# The workflow file
-###############################################################################
-
-
 @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
-    # Set in setUpClass.
-    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
-    triggers: Any  # the value of "on:": a mapping, a list or a string
+    wf: dict[str | bool, Any]
+    triggers: Any
     steps: list[dict[str, Any]]
 
     @classmethod
     def setUpClass(cls):
         cls.wf = yaml.safe_load(WORKFLOW.read_text())
-        # PyYAML reads the "on" key as True.
         cls.triggers = cls.wf.get("on", cls.wf.get(True))
         cls.steps = cls.wf["jobs"]["report"]["steps"]
 

@@ -48,7 +48,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # fakes.py, when run alone
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drift_check
 import expiry_warning
 import netbox_expired_vms
@@ -82,16 +82,15 @@ TERRAFORM = REPO / "terraform"
 NETBOX_MOCK = TERRAFORM / "tests" / "mocks" / "netbox.tfmock.hcl"
 VM_REQUEST_WORKFLOW = REPO / ".github" / "workflows" / "vm-request.yml"
 
-# The fixed dates of the story.
-OPENED = "2026-12-01"  # request opened and approved; expires 30 days later
+OPENED = "2026-12-01"
 FIRST_EXPIRY = "2026-12-31"
 DAY_BEFORE_WARNING = "2026-12-23"
-WARNING_DAY = "2026-12-24"  # 7 days before FIRST_EXPIRY; also the day of the extension
-NEW_EXPIRY = "2027-01-30"  # FIRST_EXPIRY + 30 days
+WARNING_DAY = "2026-12-24"
+NEW_EXPIRY = "2027-01-30"
 RESIZE_DAY = "2026-12-28"
-DRIFT_DAY = "2027-01-04"  # a Monday, like the drift-check schedule
+DRIFT_DAY = "2027-01-04"
 SECOND_WARNING_DAY = "2027-01-23"
-LAST_DAY = NEW_EXPIRY  # a VM is expired from the day after expires_at
+LAST_DAY = NEW_EXPIRY
 EXPIRED_DAY = "2027-01-31"
 NEXT_DAY = "2027-02-01"
 
@@ -152,11 +151,6 @@ def mock_ip_address() -> str:
     return search(r'ip_address\s*=\s*"([^"]+)"', block).group(1)
 
 
-###############################################################################
-# Reading the plan
-###############################################################################
-
-
 def search(pattern: str, text: str, flags: int = 0) -> re.Match[str]:
     match = re.search(pattern, text, flags)
     if not match:
@@ -166,7 +160,6 @@ def search(pattern: str, text: str, flags: int = 0) -> re.Match[str]:
 
 def resource_block(plan: str, address: str) -> str:
     """The text of one resource in the plan printed by terraform test -verbose."""
-    # The resource ends at the first "}" at its own indent (4 spaces); nested blocks are indented deeper.
     match = re.search(rf"^  # {re.escape(address)} will be created\n(.*?)^    }}$", plan, re.M | re.S)
     if not match:
         raise AssertionError(f"{address} is not in the plan:\n{plan}")
@@ -209,11 +202,6 @@ def planned_vm(plan: str) -> dict:
     }
 
 
-###############################################################################
-# The test
-###############################################################################
-
-
 class VmLife(ServerCase):
     def setUp(self):
         need = os.environ.get("VM_E2E", "")
@@ -225,11 +213,9 @@ class VmLife(ServerCase):
                 self.fail(f"VM_E2E=require: {message}")
             self.skipTest(message)
         super().setUp()
-        os.environ["SLACK_WEBHOOK_URL"] = self.slack_url  # undone by ServerCase's env patch
+        os.environ["SLACK_WEBHOOK_URL"] = self.slack_url
         self.out = self.tmp / "out"
         self.out.mkdir()
-
-    # Helpers ##################################################################
 
     def write_event(self, event: dict, name: str) -> Path:
         path = self.tmp / name
@@ -279,11 +265,8 @@ class VmLife(ServerCase):
         self.assertEqual(code, 0, err)
         return {"report": json.loads(out), "output": post_out}
 
-    # The story ################################################################
-
     @unittest.skipIf(not HAVE_YAML, "PyYAML is not installed")
     def test_whole_life_of_a_vm(self):
-        # 1. alice opens a request with the issue form.
         FakeGitHub.add_issue(
             42,
             author="alice",
@@ -293,8 +276,6 @@ class VmLife(ServerCase):
             updated_at=f"{OPENED}T09:00:00Z",
         )
 
-        # 2. senior-a adds "approved". The workflow's own approver check runs
-        #    with a stub gh, which must not be called when the approval is good.
         FakeGitHub.issues[42]["labels"].append({"name": "approved"})
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
@@ -319,7 +300,6 @@ class VmLife(ServerCase):
         self.assertIn("Approved by senior-a", step.stdout)
         self.assertFalse((self.tmp / "gh.log").exists(), "gh must not be called for a good approval")
 
-        # 3. vm_request.py reads the issue and writes the tfvars.
         event = self.write_event(labeled_event(42, "approved", "senior-a"), "approved.json")
         code, _, err = run(vm_request.main, "from-issue", event, "-o", self.out / "request.json")
         self.assertEqual(code, 0, err)
@@ -332,14 +312,12 @@ class VmLife(ServerCase):
         text = tfvars.read_text()
         self.assertIn(f'created_at          = "{OPENED}"', text)
         self.assertIn("ttl_days            = 30", text)
-        # No secret is set in the file: those come from TF_VAR_* secrets.
         self.assertNotRegex(
             text,
             r"(?m)^(proxmox_endpoint|proxmox_api_token|netbox_url|netbox_api_token"
             r"|ssh_public_keys)\s*=",
         )
 
-        # 4. Terraform plans it against the mock providers.
         plan = planned_vm(self.terraform_plan(tfvars, "plan-request.txt"))
         self.assertEqual(
             plan["custom_fields"],
@@ -356,7 +334,6 @@ class VmLife(ServerCase):
         self.assertEqual((plan["pve_name"], plan["cores"], plan["dedicated"], plan["disk_gb"]), (VM_NAME, 2, 4096, 40))
         self.assertEqual(plan["tags"], [f"expires-{FIRST_EXPIRY}", "terraform"])
 
-        # 5. "Apply": the VM shows up in NetBox and Proxmox as the plan says.
         ip = mock_ip_address()
         vm = nb_vm(
             NETBOX_ID,
@@ -380,9 +357,8 @@ class VmLife(ServerCase):
             tags=";".join(plan["tags"]),
         )
         code, _, err = run(drift_check.main, "check", "--today", OPENED)
-        self.assertEqual(code, drift_check.EXIT_OK, err)  # what was built matches on both sides
+        self.assertEqual(code, drift_check.EXIT_OK, err)
 
-        # 6. No warning 8 days before; one warning 7 days before, never twice.
         self.assertEqual(self.find_and_warn(DAY_BEFORE_WARNING)["report"]["expiring"], [])
         self.assertEqual(self.warnings(42), [])
         day = self.find_and_warn(WARNING_DAY)
@@ -392,28 +368,26 @@ class VmLife(ServerCase):
         [warning] = self.warnings(42)
         self.assertIn(f"@alice, the VM `{VM_NAME}` expires in **7 days**, on **{FIRST_EXPIRY}**", warning)
         self.assertIn("`/extend 30`", warning)
-        self.assertIn("already warned", self.find_and_warn(WARNING_DAY)["output"])  # a rerun
+        self.assertIn("already warned", self.find_and_warn(WARNING_DAY)["output"])
         self.assertEqual(len(self.warnings(42)), 1)
 
-        # 7. alice asks for 30 more days and senior-b approves it.
         FakeGitHub.add_comment(42, "/extend 30", login="alice", created_at=f"{WARNING_DAY}T09:00:00Z")
         FakeGitHub.issues[42]["labels"].append({"name": "extend-approved"})
-        FakeGitHub.issues[42]["updated_at"] = f"{WARNING_DAY}T10:00:00Z"  # when the label was added
+        FakeGitHub.issues[42]["updated_at"] = f"{WARNING_DAY}T10:00:00Z"
         event = self.write_event(labeled_event(42, "extend-approved", "Senior-B"), "extend.json")
         nb_writes = len(FakeNetBox.writes())
         code, out, err = run(vm_extend.main, event, "--today", WARNING_DAY)
         self.assertEqual(code, vm_extend.EXIT_OK, out + err)
         self.assertEqual(FakeNetBox.by_id(NETBOX_ID)["custom_fields"]["expires_at"], NEW_EXPIRY)
         [patch] = FakeNetBox.writes()[nb_writes:]
-        self.assertEqual(patch["body"], {"custom_fields": {"expires_at": NEW_EXPIRY}})  # nothing else changed
+        self.assertEqual(patch["body"], {"custom_fields": {"expires_at": NEW_EXPIRY}})
         self.assertIn(
             f"`expires_at` is now **{NEW_EXPIRY}** (was {FIRST_EXPIRY}, +30 days), approved by @Senior-B",
             FakeGitHub.bot_comments(42)[-1],
         )
         self.assertNotIn("extend-approved", FakeGitHub.labels(42))
-        self.assertEqual(FakeProxmox.writes(), [])  # Proxmox is never changed by a script
+        self.assertEqual(FakeProxmox.writes(), [])
 
-        # 8. alice asks for a bigger VM; senior-a approves it.
         FakeGitHub.add_issue(
             43,
             author="alice",
@@ -428,7 +402,6 @@ class VmLife(ServerCase):
         )
         self.assertEqual(code, vm_resize.EXIT_OK, out + err)
         text = resized.read_text()
-        # The owner, ticket and dates come from NetBox, so the extension is kept.
         for line in (
             "cpu_cores           = 4",
             "memory_mb           = 8192",
@@ -462,7 +435,6 @@ class VmLife(ServerCase):
         [plan_comment] = FakeGitHub.bot_comments(43)
         self.assertIn(f"**Resize of `{VM_NAME}`**, approved by @senior-a", plan_comment)
         self.assertIn("| RAM (GiB) | 4 | 8 ✏️ |", plan_comment)
-        # "Apply" the resize: Terraform sets the new size and the same expires_at on both sides.
         plan = planned_vm(plan_text)
         self.assertEqual(plan["custom_fields"]["expires_at"], NEW_EXPIRY)
         self.assertEqual(plan["tags"], [f"expires-{NEW_EXPIRY}", "terraform"])
@@ -479,7 +451,6 @@ class VmLife(ServerCase):
             tags=";".join(plan["tags"]),
         )
 
-        # 9. The weekly drift check finds nothing and opens no issue.
         drift = self.out / "drift.json"
         code, out, err = run(drift_check.main, "check", "--json", drift, "--today", DRIFT_DAY)
         self.assertEqual(code, drift_check.EXIT_OK, out + err)
@@ -489,12 +460,10 @@ class VmLife(ServerCase):
         self.assertIn("no drift and no open report: nothing to do", out)
         self.assertEqual(FakeGitHub.open_issues("vm-drift"), [])
 
-        # 10. The new date gets its own warning, 7 days before it.
         self.find_and_warn(SECOND_WARNING_DAY)
         self.assertEqual(len(self.warnings(42)), 2)
         self.assertIn(f"on **{NEW_EXPIRY}**", self.warnings(42)[-1])
 
-        # 11. Not expired on its last day; expired the day after.
         code, report, out = self.daily_expiry_run(LAST_DAY)
         self.assertEqual((code, report["expired"]), (netbox_expired_vms.EXIT_OK, []))
         self.assertEqual(FakeGitHub.open_issues("vm-expiry"), [])
@@ -508,14 +477,11 @@ class VmLife(ServerCase):
         self.assertIn(NEW_EXPIRY, issue["body"])
         self.assertEqual(len(FakeSlack.messages), 1)
         self.assertIn(f"{VM_NAME} expired on {NEW_EXPIRY}", FakeSlack.messages[0])
-        # The next day: the issue is updated, but Slack is not told again.
         self.daily_expiry_run(NEXT_DAY)
         [issue] = FakeGitHub.open_issues("vm-expiry")
         self.assertIn(NEXT_DAY, issue["body"])
         self.assertEqual(len(FakeSlack.messages), 1)
 
-        # Over the whole life: no script wrote to Proxmox, NetBox was changed
-        # only by the extension, and every request carried only the fake tokens.
         self.assertEqual(FakeProxmox.writes(), [])
         self.assertEqual([w["method"] for w in FakeNetBox.writes()], ["PATCH"])
         self.assertTrue(all(r["auth"] == f"Token {NB_TOKEN}" for r in FakeNetBox.requests))

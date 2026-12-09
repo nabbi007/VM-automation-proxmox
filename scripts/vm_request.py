@@ -56,28 +56,23 @@ EXIT_OK = 0
 EXIT_INVALID = 1
 EXIT_USAGE = 3
 
-# These mirror the validation rules in terraform/variables.tf, so a request
-# that passes here also passes Terraform's own checks.
 NAME_RE = re.compile(r"^(dev|test)-[a-z0-9]([a-z0-9-]{0,56}[a-z0-9])?$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 TICKET_RE = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+$")
 LIMITS = {
     "cpu": (1, 16),
-    "ram_gb": (1, 64),  # Terraform allows 512..65536 MiB; whole GiB only here.
+    "ram_gb": (1, 64),
     "disk_gb": (8, 500),
 }
 MAX_TTL_DAYS = 90
 MAX_REASON = 200
 
-# Where each VM's Terraform state lives in the shared bucket.
 STATE_KEY_PREFIX = "vm-requests"
 STATE_KEY_FILE = "terraform.tfstate"
 
 REQUIRED = ("name", "cpu", "ram_gb", "disk_gb", "vlan", "owner", "reason", "expires_at")
 OPTIONAL = ("ticket",)
 
-# Issue form heading -> request field. A test checks that these headings match
-# the labels in .github/ISSUE_TEMPLATE/vm-request.yml.
 ISSUE_FIELDS = {
     "VM name": "name",
     "CPU cores": "cpu",
@@ -93,11 +88,6 @@ NO_RESPONSE = "_No response_"
 
 class UsageError(Exception):
     pass
-
-
-###############################################################################
-# Loading
-###############################################################################
 
 
 def load_request(path: Path) -> object:
@@ -137,11 +127,6 @@ def load_config(path: Path) -> dict:
     return {"vlans": vlans, "placement": placement}
 
 
-###############################################################################
-# Checking
-###############################################################################
-
-
 def _whole_number(value) -> int | None:
     """An int, or a string of digits. Not a bool, not a float."""
     if isinstance(value, bool):
@@ -154,7 +139,6 @@ def _whole_number(value) -> int | None:
 
 
 def _date(value) -> dt.date | None:
-    # YAML turns an unquoted 2026-12-20 into a date object already.
     if isinstance(value, dt.datetime):
         return None
     if isinstance(value, dt.date):
@@ -231,7 +215,6 @@ def check_request(raw: object, config: dict, today: dt.date, ticket: str | None 
         if not isinstance(reason, str):
             errors.append("reason: must be text")
         else:
-            # Multi-line text from the issue form becomes one line.
             reason = " ".join(reason.split())
             if not reason:
                 errors.append("reason: missing")
@@ -269,11 +252,6 @@ def check_request(raw: object, config: dict, today: dt.date, ticket: str | None 
     return clean, errors
 
 
-###############################################################################
-# Terraform state key
-###############################################################################
-
-
 def state_key(name: object) -> str:
     """The state key for a VM: vm-requests/<name>/terraform.tfstate.
 
@@ -287,11 +265,6 @@ def state_key(name: object) -> str:
             "letters, digits and hyphens, not end with a hyphen, and be at most 63 characters"
         )
     return f"{STATE_KEY_PREFIX}/{name}/{STATE_KEY_FILE}"
-
-
-###############################################################################
-# Writing terraform.tfvars
-###############################################################################
 
 
 def hcl_value(value) -> str:
@@ -322,7 +295,6 @@ def tfvars_values(clean: dict, config: dict, today: dt.date) -> dict:
         "requester": clean["owner"],
         "purpose": clean["reason"],
         "ticket": clean["ticket"],
-        # Terraform computes expires_at = created_at + ttl_days.
         "created_at": today.isoformat(),
         "ttl_days": (clean["expires_at"] - today).days,
         "netbox_prefix": config["vlans"][vlan]["netbox_prefix"],
@@ -345,11 +317,6 @@ def render_tfvars(values: dict, source: str, generator: str = "scripts/vm_reques
     ]
     lines += [f"{key.ljust(width)} = {hcl_value(value)}" for key, value in values.items()]
     return "\n".join(lines) + "\n"
-
-
-###############################################################################
-# GitHub issue form -> request
-###############################################################################
 
 
 def parse_issue_body(body: str, fields: dict[str, str] | None = None) -> dict:
@@ -380,7 +347,6 @@ def parse_issue_body(body: str, fields: dict[str, str] | None = None) -> dict:
         if value and value != NO_RESPONSE:
             request[field] = value
     if "vlan" in request:
-        # Dropdown text is "99 - test (10.99.99.0/24)": keep the VLAN ID.
         match = re.match(r"\s*([0-9]+)\b", request["vlan"])
         if match:
             request["vlan"] = match.group(1)
@@ -398,11 +364,6 @@ def request_from_event(event: object) -> dict:
     request = parse_issue_body(issue.get("body") or "")
     request["ticket"] = f"GH-{number}"
     return request
-
-
-###############################################################################
-# CLI
-###############################################################################
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

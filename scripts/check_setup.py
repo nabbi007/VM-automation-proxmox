@@ -61,12 +61,8 @@ EXIT_OK = 0
 EXIT_FAIL = 1
 
 MAX_BODY = 2_000_000
-PROXMOX_TOKEN_RE = re.compile(r"^([^@\s]+@[^!\s]+)!([^=\s]+)=\S+$")  # as in terraform/variables.tf
+PROXMOX_TOKEN_RE = re.compile(r"^([^@\s]+@[^!\s]+)!([^=\s]+)=\S+$")
 
-
-###############################################################################
-# Terraform values
-###############################################################################
 
 _NO_VALUE = object()
 
@@ -106,7 +102,7 @@ def parse_value(text: str):
         try:
             value = json.loads(text)
         except ValueError:
-            return _NO_VALUE  # for example a list that goes on over several lines
+            return _NO_VALUE
         if isinstance(value, str):
             value = value.replace("$${", "${").replace("%%{", "%{")
         return value
@@ -167,11 +163,6 @@ class Settings:
         return self.get(name)[0]
 
 
-###############################################################################
-# Terraform version
-###############################################################################
-
-
 def _version_tuple(text: str) -> tuple[int, int, int]:
     match = re.match(r"\d+(?:\.\d+){0,2}", text)
     if not match:
@@ -190,7 +181,6 @@ def satisfies(version: str, constraints: str) -> bool:
         op, want_text = match.group(1) or "=", match.group(2)
         want = _version_tuple(want_text)
         if op == "~>":
-            # ~> 1.10 means >= 1.10, < 2.0. ~> 1.10.2 means >= 1.10.2, < 1.11.0.
             keep = max(want_text.count("."), 1)
             upper = list(want[:keep])
             upper[-1] += 1
@@ -215,11 +205,6 @@ def required_terraform_version() -> str:
     if not match:
         raise ValueError("terraform/versions.tf has no required_version")
     return match.group(1)
-
-
-###############################################################################
-# HTTP (GET only)
-###############################################################################
 
 
 class Unreachable(Exception):
@@ -284,11 +269,6 @@ def http_get(url: str, headers: dict, timeout: float, insecure: bool = False) ->
         raise Unreachable(str(e) or type(e).__name__) from e
 
 
-###############################################################################
-# Checks
-###############################################################################
-
-
 def _show(path: Path) -> str:
     try:
         return str(path.resolve().relative_to(REPO))
@@ -302,7 +282,7 @@ class Result:
     ok: bool
     message: str
     fix: str = ""
-    blocked: bool = False  # not checked, because a check it needs failed
+    blocked: bool = False
 
 
 class Checker:
@@ -322,8 +302,6 @@ class Checker:
             self.var_file_error = f"cannot be read ({e})"
         self.tf = Settings(file_values, str(var_file), environ, variable_defaults(TERRAFORM_DIR / "variables.tf"))
 
-    # -- recording -----------------------------------------------------------
-
     def ok(self, name: str, message: str) -> None:
         self.results.append(Result(name, True, message))
 
@@ -338,8 +316,6 @@ class Checker:
             self.fail(name, f"Not checked, because '{failed[0]}' failed.", f"see '{failed[0]}' above.", blocked=True)
         return bool(failed)
 
-    # -- Terraform -----------------------------------------------------------
-
     def check_terraform(self) -> None:
         required = required_terraform_version()
         exe = shutil.which("terraform", path=self.environ.get("PATH", os.defpath))
@@ -350,7 +326,7 @@ class Checker:
                 f"Install Terraform {required}: https://developer.hashicorp.com/terraform/install",
             )
             return
-        env = {**self.environ, "CHECKPOINT_DISABLE": "1"}  # no update check over the network
+        env = {**self.environ, "CHECKPOINT_DISABLE": "1"}
         try:
             out = subprocess.run([exe, "version", "-json"], capture_output=True, text=True, timeout=60, env=env)
             output = out.stdout
@@ -375,11 +351,9 @@ class Checker:
                 f"Install Terraform {required}: https://developer.hashicorp.com/terraform/install",
             )
 
-    # -- NetBox --------------------------------------------------------------
-
     def netbox_get(self, path: str) -> Response:
         token = self.environ["NETBOX_TOKEN"]
-        scheme = "Bearer" if token.startswith("nbt_") else "Token"  # NetBox 4.5+ v2 tokens use Bearer
+        scheme = "Bearer" if token.startswith("nbt_") else "Token"
         return http_get(
             self.netbox_url + path,
             {"Authorization": f"{scheme} {token}"},
@@ -447,8 +421,6 @@ class Checker:
         if resp.status == 200 and isinstance(data, dict) and "netbox-version" in data:
             self.ok("netbox-api", f"NetBox {data['netbox-version']} answers at {self.netbox_url}.")
         elif resp.status in (401, 403) and isinstance(data, dict):
-            # LOGIN_REQUIRED NetBox hides its status from a bad token. The next
-            # checks say what is wrong with the token.
             self.ok("netbox-api", f"NetBox answers at {self.netbox_url}.")
         elif resp.status >= 500:
             self.fail(
@@ -534,8 +506,6 @@ class Checker:
         else:
             self.ok("netbox-prefixes", f"The token can read prefixes, and {prefix} is in NetBox.")
 
-    # -- var file ------------------------------------------------------------
-
     def check_var_file(self) -> None:
         name = "var-file"
         if self.var_file_error == "missing":
@@ -571,8 +541,6 @@ class Checker:
             f"{self.var_file} is readable (VM {vm}, node {self.tf.value('proxmox_node')}, "
             f"template {self.tf.value('template_vm_id')}, storage {self.tf.value('datastore_id')}).",
         )
-
-    # -- Proxmox -------------------------------------------------------------
 
     def proxmox_get(self, path: str) -> Response:
         return http_get(
@@ -780,8 +748,6 @@ class Checker:
         else:
             self.ok(name, f"Storage {storage} ({variable}) is on node {node}, active, and holds disk images.")
 
-    # -- all -----------------------------------------------------------------
-
     def run(self) -> list[Result]:
         self.check_terraform()
         self.check_netbox_env()
@@ -798,11 +764,6 @@ class Checker:
         if cloudinit and cloudinit != self.tf.value("datastore_id"):
             self.check_storage("cloudinit-storage", "cloudinit_datastore_id")
         return self.results
-
-
-###############################################################################
-# CLI
-###############################################################################
 
 
 def format_result(result: Result) -> str:
@@ -835,7 +796,6 @@ def main(argv: list[str] | None = None, environ=None) -> int:
         }
     )
     checker = Checker(environ, args.var_file, args.timeout)
-    # Tokens written into the var file itself are redacted too.
     for name in ("netbox_api_token", "proxmox_api_token"):
         value = checker.tf.file_values.get(name)
         if value:

@@ -32,11 +32,6 @@ def run(main, *args):
     return code, out.getvalue(), err.getvalue()
 
 
-###############################################################################
-# The marker and the messages
-###############################################################################
-
-
 class Parts(unittest.TestCase):
     def test_marker_round_trip(self):
         body = "<!-- vm-drift -->\ntext\n"
@@ -44,7 +39,6 @@ class Parts(unittest.TestCase):
         marked = slack_alert.with_alerted(body, ["bb", "aa", "aa"])
         self.assertEqual(marked, "<!-- vm-drift -->\ntext\n<!-- slack-alerted: aa,bb -->\n")
         self.assertEqual(slack_alert.read_alerted(marked), ["aa", "bb"])
-        # Setting it again replaces it; None removes it.
         self.assertEqual(slack_alert.read_alerted(slack_alert.with_alerted(marked, ["cc"])), ["cc"])
         self.assertEqual(slack_alert.with_alerted(marked, None), body)
         self.assertEqual(slack_alert.read_alerted(slack_alert.with_alerted(body, [])), [])
@@ -80,17 +74,12 @@ class Parts(unittest.TestCase):
         bullet = text.split("\n")[1]
         self.assertEqual(len(bullet), len("• ") + slack_alert.MAX_LINE)
         self.assertTrue(bullet.startswith("• dev-a: xxx") and bullet.endswith("x…"), bullet)
-        self.assertEqual(len(text.split("\n")), 2)  # the line break in the value is gone
+        self.assertEqual(len(text.split("\n")), 2)
 
     def test_bad_webhook_url_is_refused_without_showing_it(self):
         with self.assertRaises(slack_alert.SlackError) as ctx:
             slack_alert.post("hooks.slack.com/services/SECRET", "x")
         self.assertNotIn("SECRET", str(ctx.exception))
-
-
-###############################################################################
-# The drift report
-###############################################################################
 
 
 def drift(*lines):
@@ -132,8 +121,6 @@ class DriftAlerts(ServerCase):
             self.assertNotIn("fakeSlackSecret", text)
             self.assertNotIn(self.slack_url, text)
 
-    # --- new problems -------------------------------------------------------------
-
     def test_new_problems_send_one_message(self):
         code, out, err = self.week(self.A, self.B)
         self.assertEqual(code, 0, err)
@@ -147,7 +134,6 @@ class DriftAlerts(ServerCase):
         self.assertIn(f"• {self.A}", message)
         self.assertIn(f"• {self.B}", message)
         self.assertEqual(FakeSlack.requests[0]["content_type"], "application/json")
-        # The issue remembers what was alerted.
         self.assertEqual(
             sorted(slack_alert.read_alerted(self.issue()["body"]) or []),
             sorted(slack_alert.item_id(x) for x in (self.A, self.B)),
@@ -158,13 +144,12 @@ class DriftAlerts(ServerCase):
         self.week(self.A, self.B)
         FakeGitHub.requests.clear()
         for today in ("2026-12-14", "2026-12-21"):
-            code, out, err = self.week(self.B, self.A, today=today)  # other order, same list
+            code, out, err = self.week(self.B, self.A, today=today)
             self.assertEqual(code, 0, err)
             self.assertNotIn("Slack", out)
-        code, out, _ = self.week(self.A, self.B, today="2026-12-21")  # a rerun: nothing at all is written
+        code, out, _ = self.week(self.A, self.B, today="2026-12-21")
         self.assertEqual(out.strip(), "#1 already up to date")
         self.assertEqual(len(FakeSlack.messages), 1)
-        # The weekly date update keeps the marker.
         self.assertIsNotNone(slack_alert.read_alerted(self.issue()["body"]))
         self.assertIn("as of **2026-12-21**", self.issue()["body"])
 
@@ -189,8 +174,6 @@ class DriftAlerts(ServerCase):
         self.assertEqual(len(FakeSlack.messages), 2)
         self.assertIn("1 problem (0 new, 1 resolved since the last alert)", FakeSlack.messages[1])
 
-    # --- all clear --------------------------------------------------------------------
-
     def test_all_clear_once_when_the_list_becomes_empty(self):
         self.week(self.A)
         code, out, err = self.week(today="2026-12-14")
@@ -202,7 +185,6 @@ class DriftAlerts(ServerCase):
             "<https://github.example.test/noc/vm-automation/issues/1|#1>",
         )
         self.assertEqual(FakeGitHub.issues[1]["state"], "closed")
-        # The weeks after: no issue open, so the last state is "all clear". Nothing more is sent.
         for today in ("2026-12-21", "2026-12-28"):
             code, out, _ = self.week(today=today)
             self.assertEqual((code, out.strip()), (0, "no drift and no open report: nothing to do"))
@@ -220,8 +202,6 @@ class DriftAlerts(ServerCase):
         self.assertEqual(len(FakeSlack.messages), 3)
         self.assertTrue(FakeSlack.messages[2].startswith(":warning: *VM drift*: 1 problem. <"))
         self.assertIn("issues/2|#2>", FakeSlack.messages[2])
-
-    # --- no secret ---------------------------------------------------------------------
 
     def test_no_secret_sends_nothing_and_says_nothing(self):
         with mock.patch.dict(os.environ, {"SLACK_WEBHOOK_URL": ""}):
@@ -248,13 +228,11 @@ class DriftAlerts(ServerCase):
         self.assertEqual(FakeSlack.requests, [])
         self.assertEqual(FakeGitHub.issues[1]["state"], "closed")
 
-    # --- Slack failures -------------------------------------------------------------------
-
     def test_failed_alert_is_sent_again_next_run(self):
         FakeSlack.fail_with = (500, "service_unavailable")
         code, out, err = self.week(self.A)
         self.assertEqual(code, 1)
-        self.assertEqual(out.strip(), "opened #1")  # the issue is still up to date
+        self.assertEqual(out.strip(), "opened #1")
         self.assertIn(
             "error: Slack alert not sent: the Slack webhook answered HTTP 500 service_unavailable. "
             "It is sent again on the next run.",
@@ -307,10 +285,9 @@ class DriftAlerts(ServerCase):
         FakeSlack.hangs_up = True
         code, out, err = self.week(self.A)
         self.assertEqual(code, 1)
-        self.assertEqual(out.strip(), "opened #1")  # the issue is still up to date
+        self.assertEqual(out.strip(), "opened #1")
         self.assertIn("error: Slack alert not sent: the Slack webhook could not be reached (RemoteDisconnected)", err)
         self.assertNoSecret(out, err)
-        # Sent on the next run, once Slack answers again.
         FakeSlack.hangs_up = False
         code, out, _ = self.week(self.A, today="2026-12-14")
         self.assertEqual((code, out.splitlines()), (0, ["updated #1", "Slack: alert sent"]))
@@ -321,11 +298,6 @@ class DriftAlerts(ServerCase):
         self.assertEqual(code, 1)
         self.assertIn("HTTP 403", err)
         self.assertEqual(FakeSlack.requests, [])
-
-
-###############################################################################
-# The expiry report, and a full drift run from NetBox and Proxmox
-###############################################################################
 
 
 class ExpiryAlerts(ServerCase):
@@ -364,7 +336,7 @@ class ExpiryAlerts(ServerCase):
         FakeSlack.fail_with = (500, "service_unavailable")
         code, out, err = self.day("2026-12-21", ("dev-a", "2026-12-20"))
         self.assertEqual(code, vm_expiry_issue.EXIT_ERROR)
-        self.assertEqual(out.strip(), "opened #1")  # the issue is still up to date
+        self.assertEqual(out.strip(), "opened #1")
         self.assertIn(
             "error: Slack alert not sent: the Slack webhook answered HTTP 500 service_unavailable. "
             "It is sent again on the next run.",
@@ -389,7 +361,6 @@ class ExpiryAlerts(ServerCase):
             ],
         )
 
-        # Every day the issue changes (days overdue), but the list does not: no message.
         for today in ("2026-12-22", "2026-12-23"):
             code, out, _ = self.day(today, ("dev-a", "2026-12-20"))
             self.assertEqual((code, out.strip()), (0, "updated #1"))
@@ -409,7 +380,7 @@ class ExpiryAlerts(ServerCase):
 
     def test_extended_vm_leaves_the_list(self):
         self.day("2026-12-21", ("dev-a", "2026-12-20"), ("dev-b", "2026-12-19"))
-        self.day("2026-12-22", ("dev-b", "2026-12-19"))  # dev-a was extended
+        self.day("2026-12-22", ("dev-b", "2026-12-19"))
         self.assertIn("1 problem (0 new, 1 resolved since the last alert)", FakeSlack.messages[1])
 
     def test_no_secret(self):
@@ -434,7 +405,7 @@ class EndToEnd(ServerCase):
                 self.assertEqual(len(FakeSlack.messages), expected)
             self.assertIn("without the terraform tag", FakeSlack.messages[0])
 
-            FakeProxmox.add(101, "dev-kafka-test")  # terraform apply put the tag back
+            FakeProxmox.add(101, "dev-kafka-test")
             path = self.tmp / "drift.json"
             self.assertEqual(run(drift_check.main, "check", "--json", str(path), "--today", "2026-12-21")[0], 0)
             self.assertEqual(run(drift_check.main, "issue", str(path))[0], 0)

@@ -1,9 +1,6 @@
 name: terraform
 
 on:
-  # Every push to main and every pull request, whatever they change. A secret
-  # can be in any file, so the gitleaks job below must see every change; and
-  # the make-check job runs the same command a person runs before pushing.
   push:
     branches: [main]
   pull_request:
@@ -12,11 +9,6 @@ permissions:
   contents: read
 
 env:
-  # The gitleaks release that the "gitleaks" and "make-check" jobs install.
-  # The download is checked against this sha256 before it is unpacked, so a
-  # replaced release file cannot run here. To update: take both values from
-  # gitleaks_<version>_checksums.txt of the new release (the linux_x64 line),
-  # and set the same version in .pre-commit-config.yaml.
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
@@ -29,14 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read # checkout only
+      contents: read
     defaults:
       run:
         working-directory: terraform
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
-      # terraform init installs providers here; the cache step saves and restores it.
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
 
     steps:
@@ -50,8 +41,6 @@ jobs:
       - name: Create plugin cache directory
         run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
 
-      # The key changes only when the lock file changes, i.e. when a provider
-      # version changes. Otherwise the providers are restored instead of downloaded.
       - name: Cache provider plugins
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -63,31 +52,25 @@ jobs:
       - name: terraform fmt
         run: terraform fmt -check -recursive -diff
 
-      # init must run before validate and test: both need the providers installed.
-      # -backend=false: CI checks need no state, and no backend credentials.
       - name: terraform init
         run: terraform init -backend=false -lockfile=readonly
 
       - name: terraform validate
         run: terraform validate
 
-      # Tests use mock providers, so no Proxmox or NetBox credentials are needed.
       - name: terraform test
         run: terraform test
 
-      # A request from the example file, turned into tfvars by the script, must
-      # pass every Terraform validation too. Fixed date so the example stays valid.
       - name: Generated tfvars pass Terraform's checks
         run: |
           python3 ../scripts/vm_request.py check ../scripts/examples/vm-request.example.json --today 2026-11-30 -o "$RUNNER_TEMP/request.tfvars"
           terraform test -test-directory=tests/request -var-file="$RUNNER_TEMP/request.tfvars"
 
-  # Script tests. They need no NetBox, Proxmox or credentials.
   scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read # checkout only
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -98,31 +81,19 @@ jobs:
       - name: Install PyYAML
         run: python -m pip install -r scripts/requirements.txt
 
-      # netbox_expired_vms.py (fake NetBox server), vm_request.py (good and
-      # bad requests, issue form parsing), vm_expiry_issue.py, expiry_warning.py,
-      # vm_extend.py and vm_resize.py (fake GitHub and fake NetBox), drift_check.py
-      # (fake NetBox, fake Proxmox and fake GitHub), slack_alert.py (fake Slack) and pr_plan_comment.py (fake GitHub, redaction, and the
-      # terraform-plan workflow steps with a stub terraform), check_setup.py (fake
-      # NetBox and Proxmox), and the runbook check (docs/RUNBOOK.md against the
-      # real files). No credentials needed.
       - name: Test the scripts
         run: python -m unittest discover -s scripts/tests -v
 
-  # The VM portal (Go: cmd/portal and internal/). Its tests use a fake NetBox
-  # and a fake GitHub on 127.0.0.1. No credentials needed.
   portal:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read # checkout only
+      contents: read
     env:
-      # The portal is Go only, no C code.
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # The Go version that go.mod pins. Only the standard library is used:
-      # there is no go.sum, so there are no modules to cache.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
@@ -131,7 +102,6 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      # gofmt -l lists the files that are not formatted. Any such file fails.
       - name: gofmt
         run: |
           unformatted="$(gofmt -l cmd internal)"
@@ -144,24 +114,16 @@ jobs:
       - name: go test
         run: go test ./...
 
-  # Secret scanning with gitleaks, on every push to main and every pull
-  # request: the full git history, with the rules and allowlists of
-  # .gitleaks.toml. Any finding fails the job. Found secrets are not printed
-  # (--redact), only the rule, the file, the line and the commit.
-  # What to do then: docs/RUNBOOK.md, section 15. No credentials.
   gitleaks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read # checkout only
+      contents: read
     steps:
-      # fetch-depth 0: every commit of every branch and tag, not only the last one.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      # The pinned gitleaks release (see "env:" at the top), checked by its
-      # sha256 before it is unpacked.
       - name: Install gitleaks
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -174,39 +136,28 @@ jobs:
       - name: gitleaks version
         run: gitleaks version
 
-      # The rules must find a made-up token of each kind, and the allowlists
-      # must leave out only the made-up values they name. VM_GITLEAKS=require:
-      # the tests that need gitleaks fail instead of being skipped.
       - name: The rules find each kind of token
         env:
           VM_GITLEAKS: require
         run: python3 -m unittest scripts/tests/test_secret_scan.py -v
 
-      # "git log -p --all": every commit that this clone has. Exit code 1 on
-      # any finding.
       - name: Scan the full git history
         run: gitleaks git . --config .gitleaks.toml --no-banner --redact --verbose
 
-  # Every check in one command, the same one people run locally: "make check"
-  # (see the Makefile). It runs the jobs above again, plus actionlint on the
-  # workflows, shellcheck on their shell code, ruff and mypy on the Python in
-  # scripts/, and the test coverage of the scripts. Pull requests only.
-  # No credentials: mock providers and fakes.
   make-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: read # checkout only
+      contents: read
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
       ACTIONLINT_VERSION: "1.7.7"
-      ACTIONLINT_SHA: 03d0035246f3e81f36aed592ffb4bebf33a03106 # v1.7.7
+      ACTIONLINT_SHA: 03d0035246f3e81f36aed592ffb4bebf33a03106
 
     steps:
-      # fetch-depth 0: "make secrets" scans the full git history.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
@@ -215,12 +166,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      # PyYAML; ruff, mypy, the type stubs and coverage at the versions
-      # pinned in scripts/requirements-dev.txt.
       - name: Install PyYAML, ruff, mypy and coverage
         run: python -m pip install -r scripts/requirements.txt -r scripts/requirements-dev.txt
 
-      # Go for the VM portal, at the version that go.mod pins.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
@@ -242,10 +190,6 @@ jobs:
           restore-keys: |
             terraform-plugins-${{ runner.os }}-
 
-      # actionlint's own download script, at a fixed version. The script is
-      # fetched by the commit SHA of that version's tag (ACTIONLINT_SHA), so a
-      # moved tag cannot change what runs here. shellcheck is already on
-      # GitHub's Ubuntu runners.
       - name: Install actionlint
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
@@ -253,8 +197,6 @@ jobs:
           bash "$RUNNER_TEMP/download-actionlint.bash" "$ACTIONLINT_VERSION" "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # The pinned gitleaks release (see "env:" at the top), checked by its
-      # sha256 before it is unpacked.
       - name: Install gitleaks
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -264,8 +206,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/bin" gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # "make check" skips a tool that is not installed. In CI nothing may be
-      # skipped, so fail here if one is missing.
       - name: Go, actionlint, shellcheck, gitleaks, ruff, mypy and coverage are installed
         run: |
           go version
@@ -279,11 +219,6 @@ jobs:
       - name: make check
         run: make check
 
-      # The coverage report of "make check" as web pages: download the
-      # artifact and open index.html to see, per script, which lines no test
-      # ran. Also uploaded when the coverage step failed, which is when it is
-      # needed most. If an earlier step failed there is no report: only a
-      # warning then.
       - name: Upload the coverage report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

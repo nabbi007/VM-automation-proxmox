@@ -21,12 +21,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The same checks that actionlint turns off for workflow steps. They are false
-# alarms once "${{ }}" is replaced by a placeholder, or when a variable comes
-# from "env:":
-#   SC1091 sourced file not found     SC2194 constant in "case"
-#   SC2050 constant expression        SC2154 variable not assigned in the script
-#   SC2157 constant in "[ -n ]"       SC2043 loop over a constant
 EXCLUDE = "SC1091,SC2194,SC2050,SC2154,SC2157,SC2043"
 
 INSTALL_HELP = """shellcheck: SKIPPED, shellcheck is not installed.
@@ -128,7 +122,6 @@ def main(argv=None) -> int:
             code, output = check(script, kind, shellcheck)
             if code != 0:
                 failed += 1
-                # Line numbers are lines of the step's script, starting at 1.
                 print(f"{path}: job '{job_id}', step '{label}':")
                 print("    " + output.replace("\n", "\n    "))
     if failed:

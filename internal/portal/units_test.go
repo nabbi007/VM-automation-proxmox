@@ -45,8 +45,6 @@ func TestSettingsFromTheEnvironment(t *testing.T) {
 	equal(t, len(empty.secrets()), 0)
 }
 
-// However the settings are printed or logged, the tokens and the NetBox
-// address are not in the text.
 func TestSettingsAreNeverPrintedOrLogged(t *testing.T) {
 	settings := testSettings()
 	var out bytes.Buffer
@@ -68,7 +66,7 @@ func TestSettingsAreNeverPrintedOrLogged(t *testing.T) {
 
 	text := out.String()
 	contains(t, text, mask)
-	contains(t, text, testfakes.RepoName) // not a secret: it is in every issue link
+	contains(t, text, testfakes.RepoName)
 	hexToken := fmt.Sprintf("%x", testfakes.GHToken)
 	for _, secret := range []string{testfakes.NBToken, testfakes.GHToken, "netbox.example.test", hexToken, strings.ToUpper(hexToken)} {
 		notContains(t, text, secret)
@@ -80,12 +78,10 @@ func TestRedact(t *testing.T) {
 	address := "https://netbox.example.test:8443"
 	for text, want := range map[string]string{
 		"GET " + address + "/api/x/ -> HTTP 401: Invalid token " + testfakes.NBToken + " for " + address + "/": "GET ***/api/x/ -> HTTP 401: Invalid token *** for ***/",
-		// An error can name the host without the rest of the address.
-		"lookup netbox.example.test: no such host":              "lookup ***: no such host",
-		"dial tcp netbox.example.test:8443: connection refused": "dial tcp ***: connection refused",
-		"Bad credentials for " + testfakes.GHToken:              "Bad credentials for ***",
-		"\x1b[31mred\x1b[0m":                                    "red",
-		// Token shapes that are not one of the settings.
+		"lookup netbox.example.test: no such host":                                                             "lookup ***: no such host",
+		"dial tcp netbox.example.test:8443: connection refused":                                                "dial tcp ***: connection refused",
+		"Bad credentials for " + testfakes.GHToken:                                                             "Bad credentials for ***",
+		"\x1b[31mred\x1b[0m":                                                         "red",
 		"Authorization: Bearer abc.def-123":                                          "Authorization: ***",
 		"token nbt_abcdefgh12345678 was refused":                                     "token *** was refused",
 		"ffffffffffffffffffffffffffffffffffffffff":                                   "***",
@@ -148,7 +144,6 @@ func TestDatesFromNetBox(t *testing.T) {
 			t.Fatalf("%#v was read as a date", value)
 		}
 	}
-	// Far dates count too: no overflow.
 	far, _ := parseDate("9999-12-31")
 	equal(t, daysBetween(day, far), 2912108)
 	equal(t, daysBetween(far, day), -2912108)
@@ -202,7 +197,6 @@ func TestRowFromOddNetBoxValues(t *testing.T) {
 	} else {
 		vlans = loaded
 	}
-	// NetBox 3 style: status as text, primary_ip instead of primary_ip4, vcpus as text.
 	row := makeRow(decodeVM(t, `{
 		"id": 5, "name": "", "status": "staged", "vcpus": "2.00", "memory": 1536, "disk": null,
 		"primary_ip4": null, "primary_ip": {"address": "10.99.99.7"},
@@ -222,10 +216,8 @@ func TestRowFromOddNetBoxValues(t *testing.T) {
 	equal(t, row.Other, []Field{
 		{"count", "3"}, {"empty", "—"}, {"flag", "True"}, {"managed_by", "terraform"}, {"nothing", "—"}, {"tags", `["a","b"]`},
 	})
-	// Nothing but an ID.
 	bare := makeRow(decodeVM(t, `{"id": 6}`), today, vlans)
 	equal(t, bare, Row{ID: 6, Name: "VM 6", State: "unknown", Ticket: "—"})
-	// Tickets that only look like GH-<number>.
 	for _, ticket := range []string{"GH-0", "GH-042", "gh-42", "GH-42 ", "XGH-42", "GH-12345678901"} {
 		vm := decodeVM(t, `{"id": 7, "custom_fields": {"ticket": "`+ticket+`"}}`)
 		equal(t, makeRow(vm, today, vlans).IssueNumber, 0)
@@ -266,8 +258,8 @@ func TestLoadVLANs(t *testing.T) {
 		t.Fatal(err)
 	}
 	equal(t, len(vlans), 2)
-	equal(t, []int{vlans[0].ID, vlans[1].ID}, []int{30, 200}) // lowest first
-	equal(t, vlans[1].Prefix.String(), "10.2.0.0/16")         // host bits are dropped
+	equal(t, []int{vlans[0].ID, vlans[1].ID}, []int{30, 200})
+	equal(t, vlans[1].Prefix.String(), "10.2.0.0/16")
 	equal(t, vlanOf("10.2.200.1/16", vlans), intp(200))
 	equal(t, vlanOf("2001:db8::5", vlans), intp(30))
 

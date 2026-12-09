@@ -34,8 +34,6 @@ EXIT_OK = 0
 EXIT_LEAKS = 1
 EXIT_ERROR = 2
 
-# What gitleaks is told to exit with when it finds something. It uses 1 for
-# its own errors too (a broken config file), so 1 cannot tell the two apart.
 GITLEAKS_FOUND = 3
 
 INSTALL_HELP = """gitleaks: SKIPPED, gitleaks is not installed.
@@ -67,7 +65,6 @@ def committable_files(repo: Path) -> list[str]:
     """The files a commit could hold: tracked, or new and not ignored. Paths from the repository root."""
     listed = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     names = sorted({name for name in listed.split("\0") if name})
-    # A tracked file that was deleted is not there. A link is not a file of its own.
     return [name for name in names if (repo / name).is_file() and not (repo / name).is_symlink()]
 
 
@@ -113,7 +110,6 @@ def scan_history(binary: str, repo: Path) -> bool:
         raise ScanError(
             "this is a shallow clone, so the git history is not complete. Get all of it with 'git fetch --unshallow'"
         )
-    # gitleaks reads "git log -p --all": every commit of every branch and tag.
     return gitleaks(binary, repo, "git", ".", "--config", str(repo / CONFIG))
 
 

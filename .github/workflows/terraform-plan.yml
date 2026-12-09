@@ -1,14 +1,5 @@
 name: terraform-plan
 
-# On every pull request: run terraform plan for the example request and keep
-# one PR comment with the plan, updated on every push.
-#
-# - With all Proxmox and NetBox secrets set: a real plan (empty local state).
-# - Otherwise, and always for forks: a mock plan with the mock providers from
-#   terraform/tests. Missing secrets never fail the PR.
-#
-# "pull_request", not "pull_request_target": the PR's code runs with the PR's
-# own permissions, and forks get no secrets.
 on:
   pull_request:
 
@@ -25,16 +16,14 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: write # create and update the plan comment
+      pull-requests: write
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
-      # Forks and Dependabot get a read-only token: no comment, job summary only.
       READ_ONLY_TOKEN: ${{ github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' }}
 
     steps:
-      # Only checks whether each secret is set. The values are not printed.
       - name: Choose real or mock plan
         id: mode
         env:
@@ -81,9 +70,6 @@ jobs:
           restore-keys: |
             terraform-plugins-${{ runner.os }}-
 
-      # The output goes to a file outside the workspace and is NOT printed
-      # here: a raw plan or error can hold a secret (the NetBox URL, the SSH
-      # key). Only the redacted comment is shown, in the next step.
       - name: terraform plan
         id: plan
         working-directory: terraform
@@ -99,7 +85,6 @@ jobs:
           out="$RUNNER_TEMP/plan"
           mkdir -p "$out"
           set +e
-          # Fixed date, so the example request stays valid. No secrets in this file.
           python3 ../scripts/vm_request.py check ../scripts/examples/vm-request.example.json \
             --today 2026-11-30 -o "$out/request.tfvars" > "$out/plan.txt" 2>&1
           code=$?
@@ -109,14 +94,11 @@ jobs:
             export TF_VAR_netbox_url="$S_NETBOX_URL"
             export TF_VAR_netbox_api_token="$S_NETBOX_TOKEN"
             export TF_VAR_ssh_public_keys="$S_SSH_PUBLIC_KEYS"
-            # Empty local state: no state store and no state credentials.
-            # *_override.tf is git-ignored.
             printf 'terraform {\n  backend "local" {}\n}\n' > ci_backend_override.tf
             terraform init -no-color -lockfile=readonly > "$out/plan.txt" 2>&1 \
               && terraform plan -no-color -lock=false -var-file="$out/request.tfvars" > "$out/plan.txt" 2>&1
             code=$?
           elif [ "$code" -eq 0 ]; then
-            # terraform test -verbose prints the plan of the mock run.
             terraform init -no-color -backend=false -lockfile=readonly > "$out/plan.txt" 2>&1 \
               && terraform test -no-color -verbose -test-directory=tests/request \
                    -var-file="$out/request.tfvars" > "$out/plan.txt" 2>&1
@@ -125,8 +107,6 @@ jobs:
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           echo "terraform plan ($MODE) finished with exit code $code. The redacted output is in the PR comment and the job summary."
 
-      # Runs even if the plan failed, so the PR shows why. The secrets are
-      # passed only so the script can remove them from the text.
       - name: Post the plan comment
         if: always() && steps.mode.outcome == 'success'
         env:
@@ -145,8 +125,6 @@ jobs:
           python3 scripts/pr_plan_comment.py --mode "$MODE" --plan "$RUNNER_TEMP/plan/plan.txt" \
             --exit-code "$EXIT_CODE" --missing "$MISSING"
 
-      # A broken plan is a real problem and fails the PR. Missing secrets
-      # never get here: they give a mock plan instead.
       - name: Fail if the plan failed
         if: steps.plan.outputs.exit_code != '0'
         env:

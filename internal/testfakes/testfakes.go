@@ -1,8 +1,3 @@
-// Package testfakes has a fake NetBox and a fake GitHub for the Go tests.
-//
-// Both are net/http/httptest servers on 127.0.0.1 that keep their data in
-// memory, like the fakes of the Python script tests (scripts/tests/fakes.py).
-// No real NetBox, GitHub or credentials are used.
 package testfakes
 
 import (
@@ -21,7 +16,6 @@ import (
 	"time"
 )
 
-// The repository and the tokens of the fakes. The tokens are made up.
 const (
 	RepoName = "noc/vm-automation"
 	GHToken  = "ghs_fakeTokenForTestsOnly"
@@ -31,16 +25,14 @@ const (
 
 const vmPath = "/api/virtualization/virtual-machines/"
 
-// Request is one request that a fake got.
 type Request struct {
 	Method string
-	Path   string // NetBox: with the query. GitHub: without.
+	Path   string
 	Query  string
 	Auth   string
 	Body   map[string]any
 }
 
-// ClosedPortURL is an http URL nothing listens on: a server that is down.
 func ClosedPortURL(t testing.TB) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -82,13 +74,6 @@ func writes(requests []Request) []Request {
 	return found
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// NetBox
-///////////////////////////////////////////////////////////////////////////////
-
-// VM is a VM as NetBox 4 returns it: 2 CPUs, 4 GiB RAM, 40 GiB disk (memory
-// and disk are in MiB), IP 10.99.99.42/24, ticket GH-<id>, managed by
-// Terraform. Tests change what they need.
 func VM(id int, name, expiresAt string) map[string]any {
 	return map[string]any{
 		"id":          id,
@@ -109,31 +94,24 @@ func VM(id int, name, expiresAt string) map[string]any {
 	}
 }
 
-// CF returns the custom fields of a VM made by VM.
 func CF(vm map[string]any) map[string]any {
 	return vm["custom_fields"].(map[string]any)
 }
 
-// NetBox is a fake NetBox: the virtual machines, as a paginated GET with
-// cf_* filters. Anything but GET is recorded and refused.
 type NetBox struct {
 	URL      string
 	VMs      []map[string]any
 	Requests []Request
-	FailWith int    // answer every request with this status
-	FailBody string // and with this text instead of {"detail": "fake failure"}
+	FailWith int
+	FailBody string
 	PageSize int
-	// NoFilter makes it answer with every VM, whatever was asked for.
 	NoFilter bool
-	// NextBase replaces the scheme and host in "next", like a NetBox behind
-	// a proxy that does not know its own address.
 	NextBase string
-	Delay    time.Duration // wait this long before every answer
+	Delay    time.Duration
 
 	mu sync.Mutex
 }
 
-// NewNetBox starts a fake NetBox. It stops when the test ends.
 func NewNetBox(t testing.TB) *NetBox {
 	fake := &NetBox{PageSize: 100}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
@@ -142,7 +120,6 @@ func NewNetBox(t testing.TB) *NetBox {
 	return fake
 }
 
-// ByID returns the VM with the ID.
 func (f *NetBox) ByID(id int) map[string]any {
 	for _, vm := range f.VMs {
 		if vm["id"] == id {
@@ -152,7 +129,6 @@ func (f *NetBox) ByID(id int) map[string]any {
 	panic(fmt.Sprintf("the fake NetBox has no VM %d", id))
 }
 
-// Writes returns the requests that were not a GET.
 func (f *NetBox) Writes() []Request { return writes(f.Requests) }
 
 func (f *NetBox) serve(w http.ResponseWriter, r *http.Request) {
@@ -217,18 +193,13 @@ func (f *NetBox) serve(w http.ResponseWriter, r *http.Request) {
 	}, nil)
 }
 
-///////////////////////////////////////////////////////////////////////////////
-// GitHub
-///////////////////////////////////////////////////////////////////////////////
-
-// Issue is an issue in the fake GitHub.
 type Issue struct {
 	Number      int
 	Title       string
 	State       string
 	Body        string
 	Labels      []string
-	HTMLURL     string // left out of the answer when empty
+	HTMLURL     string
 	PullRequest bool
 }
 
@@ -253,7 +224,6 @@ func (i *Issue) public() map[string]any {
 	return out
 }
 
-// HasLabel says whether the issue has the label.
 func (i *Issue) HasLabel(name string) bool {
 	for _, label := range i.Labels {
 		if label == name {
@@ -263,32 +233,25 @@ func (i *Issue) HasLabel(name string) bool {
 	return false
 }
 
-// GitHub is a fake GitHub with one repository, RepoName: list (by label and
-// state, paginated) and open issues; get and create repository labels.
 type GitHub struct {
 	URL        string
 	Issues     map[int]*Issue
 	RepoLabels map[string]bool
 	Requests   []Request
-	// FailOn answers a request with Status if its method is Method and its
-	// path holds Path.
-	FailOn   *Failure
-	PageSize int
-	// NextBase replaces the scheme and host in the Link header.
-	NextBase string
-	Delay    time.Duration
+	FailOn     *Failure
+	PageSize   int
+	NextBase   string
+	Delay      time.Duration
 
 	mu sync.Mutex
 }
 
-// Failure is when the fake GitHub fails: see GitHub.FailOn.
 type Failure struct {
 	Method string
 	Path   string
 	Status int
 }
 
-// NewGitHub starts a fake GitHub. It stops when the test ends.
 func NewGitHub(t testing.TB) *GitHub {
 	fake := &GitHub{Issues: map[int]*Issue{}, RepoLabels: map[string]bool{}, PageSize: 100}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
@@ -297,7 +260,6 @@ func NewGitHub(t testing.TB) *GitHub {
 	return fake
 }
 
-// AddIssue puts an open issue into the repository.
 func (f *GitHub) AddIssue(number int, body string, labels ...string) *Issue {
 	issue := &Issue{
 		Number: number, Title: fmt.Sprintf("VM request %d", number), State: "open", Body: body, Labels: labels,
@@ -306,10 +268,8 @@ func (f *GitHub) AddIssue(number int, body string, labels ...string) *Issue {
 	return issue
 }
 
-// Writes returns the requests that were not a GET.
 func (f *GitHub) Writes() []Request { return writes(f.Requests) }
 
-// WithLabel returns the issues with the label, open or closed, by number.
 func (f *GitHub) WithLabel(label string) []*Issue {
 	found := []*Issue{}
 	for _, number := range f.numbers() {

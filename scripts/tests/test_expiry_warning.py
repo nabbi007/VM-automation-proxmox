@@ -151,7 +151,6 @@ class Post(ServerCase):
         FakeGitHub.add_issue(42)
         self.post(self.row())
         FakeGitHub.requests.clear()
-        # The next days, and a rerun on the same day: the date is the same.
         for days_left in (7, 6, 1):
             code, out, _ = self.post(self.row(days_left=days_left))
             self.assertEqual(code, script.EXIT_OK)
@@ -208,14 +207,14 @@ class Post(ServerCase):
         self.post(self.row(name="x` @senior <b>"))
         body = FakeGitHub.comments(42)[0]
         self.assertIn("the VM `x' @senior <b>` expires", body)
-        self.assertEqual(body.count("@"), 2)  # @alice, and the one inside the code span
+        self.assertEqual(body.count("@"), 2)
 
     def test_odd_login_is_not_mentioned(self):
         self.assertTrue(script.render_warning(self.row(), "evil login").split("\n")[1].startswith("Owner, "))
 
     def test_one_error_does_not_stop_the_others(self):
         FakeGitHub.add_issue(2)
-        code, out, err = self.post(self.row(1, "dev-a"), self.row(2, "dev-b"))  # issue 1 does not exist
+        code, out, err = self.post(self.row(1, "dev-a"), self.row(2, "dev-b"))
         self.assertEqual(code, script.EXIT_ERROR)
         self.assertIn("error: dev-a:", err)
         self.assertIn("HTTP 404", err)
@@ -267,7 +266,7 @@ class EndToEnd(ServerCase):
         FakeGitHub.add_issue(43, author="bob")
         self.assertEqual(self.day("2026-12-01").strip(), "No VM expires within 7 days.")
         self.assertIn("warned dev-kafka-test on #42: 7 day(s) left", self.day("2026-12-03"))
-        self.assertIn("already warned", self.day("2026-12-03"))  # rerun
+        self.assertIn("already warned", self.day("2026-12-03"))
         self.assertIn("already warned", self.day("2026-12-09"))
         self.assertEqual(len(FakeGitHub.comments(42)), 1)
         self.assertIn("@alice", FakeGitHub.comments(42)[0])
@@ -277,8 +276,7 @@ class EndToEnd(ServerCase):
 
 @unittest.skipIf(not HAVE_YAML, "PyYAML not installed")
 class Workflow(unittest.TestCase):
-    # Set in setUpClass.
-    wf: dict[str | bool, Any]  # PyYAML reads the key "on" as True
+    wf: dict[str | bool, Any]
     steps: dict[str, dict[str, Any]]
 
     @classmethod

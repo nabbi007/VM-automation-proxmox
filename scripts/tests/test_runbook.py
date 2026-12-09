@@ -29,17 +29,9 @@ def script_path(name: str) -> Path:
     return SCRIPTS / name
 
 
-# Files the runbook tells people to create. They are git-ignored, so they are
-# not in the repository.
 CREATED_BY_USER = {"terraform/backend.hcl", "terraform/terraform.tfvars"}
 
-# The heading of the section that lists the secrets and variables.
 SECRETS_HEADING = "## Repository secrets and variables"
-
-
-###############################################################################
-# What the repository has
-###############################################################################
 
 
 @functools.cache
@@ -87,11 +79,6 @@ def github_slug(heading: str) -> str:
     return text.replace(" ", "-")
 
 
-###############################################################################
-# The checker
-###############################################################################
-
-
 def problems(text: str) -> list[str]:
     found: list[str] = []
     found += check_workflow_files(text)
@@ -112,7 +99,7 @@ def check_workflow_files(text: str) -> list[str]:
             if not (REPO / path).is_file():
                 out.append(f"file does not exist: {token}")
         elif path.startswith(".") and (REPO / path).is_file():
-            pass  # a settings file in the repository root, like .pre-commit-config.yaml
+            pass
         elif path not in workflow_files():
             out.append(f"workflow file does not exist: .github/workflows/{token}")
     return out
@@ -134,7 +121,6 @@ def check_scripts(text: str) -> list[str]:
 def check_workflow_names(text: str) -> list[str]:
     named = set(re.findall(r"`([\w-]+)` workflows?\b", text))
     named |= set(re.findall(r"Actions → ([\w-]+) →", text))
-    # Second column of the "All workflows" table.
     named |= set(re.findall(r"^\| `\.github/workflows/[\w.-]+` \| `([\w-]+)` \|", text, re.M))
     return [f"no workflow is named {name!r}" for name in sorted(named - workflow_names())]
 
@@ -161,7 +147,7 @@ def check_script_commands(text: str) -> list[str]:
     out = []
     for script, tokens, is_command, shown in script_uses(text):
         if not script_path(script).is_file():
-            continue  # reported by check_scripts
+            continue
         subs = subcommands(script)
         sub = None
         words = [t for t in tokens if not t.startswith("-")]
@@ -212,7 +198,6 @@ def check_secrets_table(text: str) -> list[str]:
 
 def check_repo_paths(text: str) -> list[str]:
     out = []
-    # portal/ was the Python portal: a path into it is always reported. The Go portal is cmd/ and internal/.
     folders = r"terraform|scripts|portal|cmd|internal|\.github|docs"
     for token in sorted(set(re.findall(rf"`((?:\.\./)?(?:{folders})/[^`\s]+)`", text))):
         path = token[3:] if token.startswith("../") else token
@@ -237,13 +222,7 @@ def check_links(text: str) -> list[str]:
     return out
 
 
-###############################################################################
-# Tests
-###############################################################################
-
-
 class Runbook(unittest.TestCase):
-    # Set in setUpClass.
     text: str
 
     @classmethod
@@ -258,7 +237,7 @@ class Runbook(unittest.TestCase):
             self.assertIn(f".github/workflows/{name}", self.text)
 
     def test_every_secret_and_variable_is_listed(self):
-        self.assertTrue(used_secrets_and_vars())  # the scan itself works
+        self.assertTrue(used_secrets_and_vars())
         self.assertEqual(secrets_table(self.text), used_secrets_and_vars())
 
     def test_covers_the_whole_vm_life(self):
@@ -294,8 +273,6 @@ class Runbook(unittest.TestCase):
             self.assertNotRegex(self.text, pattern)
 
     def test_every_script_use_is_read(self):
-        # Guards the checker: if its patterns stop matching, the subcommands
-        # and options would no longer be checked at all.
         uses = script_uses(self.text)
         commands = [u for u in uses if u[2]]
         self.assertEqual(len(commands), len(re.findall(r"python3\s+\S*?[\w-]+\.py", self.text)))
@@ -324,7 +301,6 @@ class Checker(unittest.TestCase):
         self.assertFinds(
             "gh workflow run vm-cleanup.yml", "workflow file does not exist: .github/workflows/vm-cleanup.yml"
         )
-        # A settings file in the repository root is not a workflow, but it must be there.
         self.assertEqual(problems("See `.pre-commit-config.yaml`.\n\n" + self.TABLE), [])
         self.assertFinds("See `.nope.yaml`.", "workflow file does not exist: .github/workflows/.nope.yaml")
 
@@ -334,7 +310,6 @@ class Checker(unittest.TestCase):
         self.assertFinds("python3 ../scripts/nope.py", "script does not exist: ../scripts/nope.py")
         self.assertFinds("python3 portal/nope.py", "script does not exist: portal/nope.py")
         self.assertFinds("See `portal/templates/nope.html`.", "path does not exist: portal/templates/nope.html")
-        # The Python portal is gone, so its files are reported too. The Go portal's files are there.
         self.assertFinds("python3 portal/app.py", "script does not exist: portal/app.py")
         self.assertFinds("See `internal/portal/nope.html`.", "path does not exist: internal/portal/nope.html")
         self.assertFinds("See `cmd/portal/nope.go`.", "path does not exist: cmd/portal/nope.go")
@@ -353,7 +328,6 @@ class Checker(unittest.TestCase):
             "python3 scripts/netbox_expired_vms.py --apply", "netbox_expired_vms.py: unknown option --apply"
         )
         self.assertFinds('key=$(python3 ../scripts/vm_request.py state-key --nam "$VM")"', "unknown option --nam")
-        # Inline code in a sentence is checked too, and stops at the backtick.
         self.assertFinds(
             "It runs (`scripts/vm_request.py from_issue`) first.",
             "unknown subcommand in '`scripts/vm_request.py from_issue`'",

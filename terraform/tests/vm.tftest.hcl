@@ -1,8 +1,3 @@
-# Tests the whole build with mocked providers. No Proxmox or NetBox is
-# contacted and no credentials are needed: the values below are fake.
-#
-# Run with:  terraform init -backend=false && terraform test
-
 mock_provider "proxmox" {}
 
 mock_provider "netbox" {

@@ -58,8 +58,6 @@ MARKER = "<!-- terraform-plan-comment -->"
 DEFAULT_AUTHOR = "github-actions[bot]"
 MASK = "***"
 
-# GitHub refuses comment bodies over 65536 characters. Keep room for the text
-# around the plan. The job summary allows 1 MiB.
 COMMENT_LIMIT = 60_000
 SUMMARY_LIMIT = 900_000
 
@@ -74,23 +72,14 @@ class GitHubError(Exception):
     pass
 
 
-###############################################################################
-# Redaction
-###############################################################################
-
-# Token shapes that are removed even if they were not passed in REDACT_*.
 PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S), MASK),
-    # Proxmox API token: USER@REALM!TOKENID=SECRET
     (re.compile(r"[\w.-]+@[\w.-]+![\w.-]+=[\w-]{8,}"), MASK),
     (re.compile(r"(?i)(authorization\s*[:=]\s*\"?)(?:token|bearer|basic)\s+[^\s\"]+"), r"\1" + MASK),
-    # NetBox v2 tokens and 40-hex v1 tokens
     (re.compile(r"\bnbt_[\w.-]{8,}"), MASK),
     (re.compile(r"\b[0-9a-fA-F]{40}\b"), MASK),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})"), MASK),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), MASK),
-    # key = "value" for keys that sound secret. Terraform shows real sensitive
-    # values as (sensitive value), so this only catches values that slipped through.
     (
         re.compile(r"(?i)\b([\w-]*(?:password|passwd|secret|token|api_key)[\w-]*\s*[=:]\s*)\"[^\"\n]+\""),
         r'\1"' + MASK + '"',
@@ -115,13 +104,11 @@ def secret_values(environ) -> list[str]:
         if isinstance(parsed, list):
             parts.update(str(item).strip() for item in parsed)
         for part in list(parts):
-            if "!" in part and "=" in part:  # Proxmox token: also its secret part
+            if "!" in part and "=" in part:
                 parts.add(part.rsplit("=", 1)[1])
             url = urllib.parse.urlsplit(part)
             if url.scheme in ("http", "https") and url.hostname:
                 parts.update({url.hostname, f"{url.scheme}://{url.netloc}", part.rstrip("/")})
-        # Very short pieces would only mangle the text; the full value is kept
-        # unless it is shorter than 3 characters.
         found.update(p for p in parts if len(p) >= 4 or (p == value and len(p) >= 3))
     return sorted(found, key=len, reverse=True)
 
@@ -133,11 +120,6 @@ def redact(text: str, secrets: list[str]) -> str:
     for pattern, replacement in PATTERNS:
         text = pattern.sub(replacement, text)
     return text
-
-
-###############################################################################
-# Comment text
-###############################################################################
 
 
 def plan_summary(plan: str) -> str | None:
@@ -207,7 +189,6 @@ def render_comment(
 
     lines = [MARKER, heading, ""]
     if about is not None:
-        # A plan for one VM (a resize), not for the example request.
         lines += [
             about.strip(),
             "",
@@ -279,11 +260,6 @@ def render_comment(
                 "The full redacted output is in the job summary of the workflow run.",
             ]
     return "\n".join(lines) + "\n"
-
-
-###############################################################################
-# GitHub
-###############################################################################
 
 
 class GitHub:
@@ -358,11 +334,6 @@ def sync(gh: GitHub, pr: int, body: str, author: str = DEFAULT_AUTHOR) -> list[s
         gh.delete(comment["id"])
         actions.append(f"deleted duplicate comment {comment['id']}")
     return actions
-
-
-###############################################################################
-# CLI
-###############################################################################
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

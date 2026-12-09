@@ -1,6 +1,3 @@
-// Package netbox reads the Terraform-managed VMs from NetBox.
-//
-// It only reads: there is no call here that changes anything in NetBox.
 package netbox
 
 import (
@@ -15,29 +12,24 @@ import (
 	"time"
 )
 
-// VMPath is the NetBox API path of the virtual machines.
 const VMPath = "/api/virtualization/virtual-machines/"
 
-// DefaultTimeout is the longest one request to NetBox may take.
 const DefaultTimeout = 15 * time.Second
 
 const (
 	pageSize    = 100
-	maxPages    = 1000     // 100 000 VMs: more than that is a loop, not a list
-	maxBody     = 64 << 20 // one page of JSON
-	errorDetail = 500      // bytes of an error answer that are kept
+	maxPages    = 1000
+	maxBody     = 64 << 20
+	errorDetail = 500
 )
 
-// VM is one virtual machine as NetBox returns it. Numbers are json.Number.
 type VM map[string]any
 
-// CustomFields returns the VM's custom fields, or nil.
 func (vm VM) CustomFields() map[string]any {
 	cf, _ := vm["custom_fields"].(map[string]any)
 	return cf
 }
 
-// ID returns the NetBox ID of the VM.
 func (vm VM) ID() (int, bool) {
 	number, ok := vm["id"].(json.Number)
 	if !ok {
@@ -47,18 +39,15 @@ func (vm VM) ID() (int, bool) {
 	return int(id), err == nil
 }
 
-// Managed says whether the VM has managed_by = terraform.
 func (vm VM) Managed() bool {
 	return vm.CustomFields()["managed_by"] == "terraform"
 }
 
-// Error is a request to NetBox that failed. Its text holds the NetBox
-// address, and can hold whatever NetBox answered: redact it before showing it.
 type Error struct {
 	Method string
 	URL    string
-	Status int    // 0 if there was no HTTP answer
-	Detail string // the start of the answer, or why there was none
+	Status int
+	Detail string
 }
 
 func (e *Error) Error() string {
@@ -68,15 +57,12 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s %s -> %s", e.Method, e.URL, e.Detail)
 }
 
-// Client reads from one NetBox.
 type Client struct {
 	base  string
 	token string
 	http  *http.Client
 }
 
-// New returns a client for the NetBox at baseURL. Every request is given up
-// after timeout; 0 means DefaultTimeout.
 func New(baseURL, token string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -88,10 +74,6 @@ func New(baseURL, token string, timeout time.Duration) *Client {
 	}
 }
 
-// ManagedVMs returns every VM with managed_by = terraform, from all pages.
-//
-// NetBox is asked for those VMs only, and the answer is checked again here:
-// a VM without managed_by = terraform is never returned.
 func (c *Client) ManagedVMs(ctx context.Context) ([]VM, error) {
 	query := url.Values{"cf_managed_by": {"terraform"}, "limit": {fmt.Sprint(pageSize)}}.Encode()
 	seen := map[string]bool{}
@@ -116,9 +98,6 @@ func (c *Client) ManagedVMs(ctx context.Context) ([]VM, error) {
 		}
 		query = ""
 		if page.Next != nil && *page.Next != "" {
-			// Only the query of "next" is used, on the address this client was
-			// given. The token is then never sent to another host, whatever
-			// NetBox (or a proxy in front of it) puts into "next".
 			next, err := url.Parse(*page.Next)
 			if err != nil || next.RawQuery == "" {
 				return nil, &Error{Method: http.MethodGet, URL: address, Detail: "NetBox answered with a next page that cannot be read"}
@@ -137,7 +116,6 @@ func (c *Client) get(ctx context.Context, address string, into any) error {
 	if err != nil {
 		return fail(0, "not a valid address")
 	}
-	// NetBox 4.5+ v2 tokens ("nbt_...") use Bearer; older tokens use Token.
 	scheme := "Token"
 	if strings.HasPrefix(c.token, "nbt_") {
 		scheme = "Bearer"
@@ -169,8 +147,6 @@ func timedOut(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
 }
 
-// reason is why a request got no answer, without the address in it:
-// "connection refused", "timed out".
 func reason(err error) string {
 	if timedOut(err) {
 		return "timed out"
